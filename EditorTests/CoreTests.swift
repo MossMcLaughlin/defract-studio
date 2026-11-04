@@ -4,6 +4,56 @@ import AppKit
 import EditorCore
 
 final class CoreTests: XCTestCase {
+    func testSourceObservationsPreserveInterpretationAndLegacyJSON() throws {
+        let legacy = Data(#"{"sourceBitDepth":10,"dynamicRange":"sdr","transfer":"ITU_R_709_2","evidence":"CoreMedia format description"}"#.utf8)
+        let descriptor = try JSONDecoder().decode(SourceColorDescriptor.self, from: legacy)
+        XCTAssertNil(descriptor.metadata)
+        var recipe = EditRecipe(sourcePath: "/unknown/GX011247.MP4", kind: .video)
+        recipe.sourceColor = descriptor
+        let identity = NoiseAnalysisIdentity(recipe: recipe, fileSize: 123, modificationTime: 456)
+        recipe.noiseAnalysis = NoiseAnalysis(identity: identity, chromaSigma: 0.01, luminanceSigma: 0.005,
+                                             confidence: 0, validTiles: 0, frameCount: 3)
+        recipe.sourceColor?.metadata = SourceMetadata(origin: .coreMediaFormatDescription, format: "hvc1",
+                                                      pixelWidth: 5312, pixelHeight: 2988)
+        XCTAssertEqual(NoiseAnalysisIdentity(recipe: recipe, fileSize: 123, modificationTime: 456), identity)
+        let snapshot = SourceObservations(recipe: recipe)
+        var history = EditHistory(recipe)
+        var enriched = try XCTUnwrap(recipe.sourceColor)
+        enriched.metadata?.cameraMake = "Another tagged value"
+        history.setSourceColor(enriched)
+        XCTAssertEqual(history.current.noiseAnalysis, snapshot.analysis)
+        enriched.transfer = "HLG"
+        history.setSourceColor(enriched)
+        XCTAssertNil(history.current.noiseAnalysis)
+        XCTAssertEqual(snapshot.analysis?.confidence, 0)
+        XCTAssertNil(snapshot.analysis?.analysisBitmapBitsPerComponent)
+        XCTAssertNil(snapshot.source?.metadata?.cameraModel)
+        XCTAssertEqual(snapshot.source?.sourceBitDepth, 10)
+        let restored = try JSONDecoder().decode(EditRecipe.self, from: JSONEncoder().encode(recipe))
+        XCTAssertEqual(restored.sourceColor, recipe.sourceColor)
+        XCTAssertEqual(SourceObservations(recipe: restored).analysis, snapshot.analysis)
+        recipe.videoTrim.startSeconds = 1
+        XCTAssertNil(SourceObservations(recipe: recipe).analysis)
+        recipe.videoTrim.startSeconds = 0
+        recipe.sourceColor?.transfer = "HLG"
+        XCTAssertNil(SourceObservations(recipe: recipe).analysis)
+        recipe.sourceColor = descriptor
+        recipe.sourcePath = "/different.mp4"
+        XCTAssertNil(SourceObservations(recipe: recipe).analysis)
+        XCTAssertEqual(snapshot.source?.metadata?.format, "hvc1")
+        XCTAssertNil(SourceObservations(recipe: EditRecipe(sourcePath: "/unknown", kind: .photo)).analysis)
+    }
+
+    func testSourceEvidenceDoesNotChangeRenderedPixels() throws {
+        var recipe = EditRecipe(sourcePath: "/test", kind: .photo)
+        recipe.color.setEasy { $0.waterColor = 50; $0.colorRecovery = 40 }
+        let image = CIImage(color: CIColor(red: 0.1, green: 0.3, blue: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+        let before = floatPixels(RenderPlan(recipe: recipe).grade(image))
+        recipe.sourceColor = SourceColorDescriptor(sourceBitDepth: 10, dynamicRange: .sdr, evidence: "tagged",
+                                                   metadata: SourceMetadata(origin: .imageIO, cameraMake: "Test", iso: 800))
+        XCTAssertEqual(floatPixels(RenderPlan(recipe: recipe).grade(image)), before)
+    }
+
     private let linearSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
 
     private func floatPixels(_ image: CIImage) -> [Float] {

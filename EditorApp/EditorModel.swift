@@ -242,7 +242,7 @@ final class EditorModel: ObservableObject {
                 items[index].setSourceColor(descriptor)
                 if draft?.id == id {
                     draft?.sourceColor = descriptor
-                    draft?.noiseAnalysis = nil
+                    draft?.noiseAnalysis = items[index].current.noiseAnalysis
                 }
                 persist(index)
                 if selectedID == id { scheduleNoiseAnalysisIfNeeded() }
@@ -291,7 +291,7 @@ final class EditorModel: ObservableObject {
         let previous = recipe
         update(&recipe)
         let sourceChanged = recipe.sourcePath != previous.sourcePath || recipe.videoTrim != previous.videoTrim
-            || recipe.sourceColor != previous.sourceColor
+            || recipe.sourceColor?.analysisInterpretation != previous.sourceColor?.analysisInterpretation
         if sourceChanged { recipe.noiseAnalysis = nil }
         draft = recipe
         refresh()

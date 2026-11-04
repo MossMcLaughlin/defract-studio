@@ -47,6 +47,9 @@ enum MediaIO {
         let matrix = extensions[kCMFormatDescriptionExtension_YCbCrMatrix as String] as? String
         let depth = extensions[kCMFormatDescriptionExtension_BitsPerComponent as String] as? Int
         let range = extensions[kCMFormatDescriptionExtension_FullRangeVideo as String] as? Bool
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        let codec = CMFormatDescriptionGetMediaSubType(format)
+        let codecName = String(bytes: [24, 16, 8, 0].map { UInt8((codec >> $0) & 255) }, encoding: .ascii)
         let dynamicRange: SourceColorDescriptor.DynamicRange
         if transfer?.localizedCaseInsensitiveContains("HLG") == true { dynamicRange = .hlg }
         else if transfer?.localizedCaseInsensitiveContains("PQ") == true || transfer?.localizedCaseInsensitiveContains("2084") == true { dynamicRange = .pq }
@@ -54,7 +57,10 @@ enum MediaIO {
         else { dynamicRange = .unknown }
         return SourceColorDescriptor(sourceBitDepth: depth, primaries: primaries, transfer: transfer,
                                      matrix: matrix, fullRange: range, dynamicRange: dynamicRange,
-                                     evidence: "CoreMedia format description")
+                                     evidence: "CoreMedia format description",
+                                     metadata: SourceMetadata(origin: .coreMediaFormatDescription, format: codecName,
+                                                              pixelWidth: dimensions.width > 0 ? Int(dimensions.width) : nil,
+                                                              pixelHeight: dimensions.height > 0 ? Int(dimensions.height) : nil))
     }
 
     static func photoSourceColorDescriptor(url: URL) throws -> SourceColorDescriptor {
@@ -68,10 +74,32 @@ enum MediaIO {
             return space.copyICCData() != nil ? "embedded ICC" : nil
         }
         let depth = properties[kCGImagePropertyDepth as String] as? Int
+        let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
+        let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+        func text(_ value: Any?) -> String? {
+            guard let value = value as? String else { return nil }
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : String(trimmed.prefix(120))
+        }
+        func positive(_ value: NSNumber?) -> Double? {
+            guard let number = value?.doubleValue, number.isFinite, number > 0 else { return nil }
+            return number
+        }
+        let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first
+        let flash = (exif[kCGImagePropertyExifFlash as String] as? NSNumber)?.intValue
+        let metadata = SourceMetadata(origin: .imageIO, format: CGImageSourceGetType(source) as String?,
+                                      pixelWidth: properties[kCGImagePropertyPixelWidth as String] as? Int,
+                                      pixelHeight: properties[kCGImagePropertyPixelHeight as String] as? Int,
+                                      cameraMake: text(tiff[kCGImagePropertyTIFFMake as String]),
+                                      cameraModel: text(tiff[kCGImagePropertyTIFFModel as String]),
+                                      iso: positive(iso),
+                                      exposureSeconds: positive(exif[kCGImagePropertyExifExposureTime as String] as? NSNumber),
+                                      flashFired: flash.map { $0 & 1 != 0 })
         return SourceColorDescriptor(sourceBitDepth: depth, profile: profile,
                                      dynamicRange: .sdr,
                                      orientation: properties[kCGImagePropertyOrientation as String] as? Int,
-                                     evidence: profile == nil ? "ImageIO; untagged SDR assumption" : "ImageIO embedded color space")
+                                     evidence: profile == nil ? "ImageIO; untagged SDR assumption" : "ImageIO embedded color space",
+                                     metadata: metadata)
     }
 
     static func photoImage(url: URL) throws -> CIImage {

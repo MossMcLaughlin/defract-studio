@@ -17,6 +17,7 @@ enum SourceNoiseAnalysis {
         var tiles: [NoiseEstimator.Tile] = []
         var waterFrames: [WaterEstimator.Frame] = []
         var frameCount = 0
+        var bitmapDepths: [Int] = []
         if recipe.kind == .photo {
             try Task.checkCancellation()
             let source = try MediaIO.photoImage(url: url)
@@ -36,6 +37,7 @@ enum SourceNoiseAnalysis {
                 try Task.checkCancellation()
                 let second = start + (end - start) * fraction
                 let image = try await generator.image(at: CMTime(seconds: second, preferredTimescale: 600)).image
+                bitmapDepths.append(image.bitsPerComponent)
                 let result = try analyzeFrame(CIImage(cgImage: image), includeWater: (recipe.rendererVersion ?? 1) >= 5)
                 tiles += result.tiles
                 if let water = result.water { waterFrames.append(water) }
@@ -44,6 +46,7 @@ enum SourceNoiseAnalysis {
         }
         try Task.checkCancellation()
         var summary = NoiseEstimator.summarize(tiles, identity: identity, frameCount: frameCount)
+        summary.analysisBitmapBitsPerComponent = bitmapDepths.min()
         if (recipe.rendererVersion ?? 1) >= 5 { summary.water = WaterEstimator.summarize(waterFrames) }
         return summary
     }

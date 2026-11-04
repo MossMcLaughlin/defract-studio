@@ -144,6 +144,29 @@ public enum EasyMapping {
 
 public enum MediaKind: String, Codable, Sendable { case photo, video }
 
+/// Tagged evidence only. Dimensions are encoded pixels, before display orientation.
+public struct SourceMetadata: Codable, Equatable, Sendable {
+    public enum Origin: String, Codable, Sendable { case imageIO, coreMediaFormatDescription }
+    public var origin: Origin
+    public var format: String?
+    public var pixelWidth: Int?
+    public var pixelHeight: Int?
+    public var cameraMake: String?
+    public var cameraModel: String?
+    public var iso: Double?
+    public var exposureSeconds: Double?
+    public var flashFired: Bool?
+
+    public init(origin: Origin, format: String? = nil, pixelWidth: Int? = nil, pixelHeight: Int? = nil,
+                cameraMake: String? = nil, cameraModel: String? = nil, iso: Double? = nil,
+                exposureSeconds: Double? = nil, flashFired: Bool? = nil) {
+        self.origin = origin; self.format = format
+        self.pixelWidth = pixelWidth; self.pixelHeight = pixelHeight
+        self.cameraMake = cameraMake; self.cameraModel = cameraModel
+        self.iso = iso; self.exposureSeconds = exposureSeconds; self.flashFired = flashFired
+    }
+}
+
 public struct SourceColorDescriptor: Codable, Equatable, Sendable {
     public enum DynamicRange: String, Codable, Sendable { case sdr, hlg, pq, unknown }
     public var sourceBitDepth: Int?
@@ -155,10 +178,12 @@ public struct SourceColorDescriptor: Codable, Equatable, Sendable {
     public var dynamicRange: DynamicRange
     public var orientation: Int?
     public var evidence: String
+    public var metadata: SourceMetadata?
 
     public init(sourceBitDepth: Int? = nil, primaries: String? = nil, transfer: String? = nil,
                 matrix: String? = nil, fullRange: Bool? = nil, profile: String? = nil,
-                dynamicRange: DynamicRange = .unknown, orientation: Int? = nil, evidence: String) {
+                dynamicRange: DynamicRange = .unknown, orientation: Int? = nil, evidence: String,
+                metadata: SourceMetadata? = nil) {
         self.sourceBitDepth = sourceBitDepth
         self.primaries = primaries
         self.transfer = transfer
@@ -168,6 +193,14 @@ public struct SourceColorDescriptor: Codable, Equatable, Sendable {
         self.dynamicRange = dynamicRange
         self.orientation = orientation
         self.evidence = evidence
+        self.metadata = metadata
+    }
+
+    /// Capture tags do not change the pixel interpretation used by existing estimators.
+    public var analysisInterpretation: SourceColorDescriptor {
+        var result = self
+        result.metadata = nil
+        return result
     }
 }
 
@@ -223,13 +256,14 @@ public struct NoiseAnalysisIdentity: Codable, Equatable, Sendable {
         sourcePath = recipe.sourcePath
         self.fileSize = fileSize
         self.modificationTime = modificationTime
-        sourceColor = recipe.sourceColor
+        sourceColor = recipe.sourceColor?.analysisInterpretation
         trim = recipe.kind == .video ? recipe.videoTrim : nil
     }
 
     public func matches(_ recipe: EditRecipe) -> Bool {
         version == ((recipe.rendererVersion ?? 1) >= 5 ? 2 : 1) && sourcePath == recipe.sourcePath
-            && sourceColor == recipe.sourceColor && trim == (recipe.kind == .video ? recipe.videoTrim : nil)
+            && sourceColor?.analysisInterpretation == recipe.sourceColor?.analysisInterpretation
+            && trim == (recipe.kind == .video ? recipe.videoTrim : nil)
     }
 }
 
@@ -241,9 +275,12 @@ public struct NoiseAnalysis: Codable, Equatable, Sendable {
     public var validTiles: Int
     public var frameCount: Int
     public var water: WaterAnalysis?
+    /// Precision of the analysis CGImage when observed, never inferred source precision.
+    public var analysisBitmapBitsPerComponent: Int?
 
     public init(identity: NoiseAnalysisIdentity, chromaSigma: Double, luminanceSigma: Double,
-                confidence: Double, validTiles: Int, frameCount: Int, water: WaterAnalysis? = nil) {
+                confidence: Double, validTiles: Int, frameCount: Int, water: WaterAnalysis? = nil,
+                analysisBitmapBitsPerComponent: Int? = nil) {
         self.identity = identity
         self.chromaSigma = chromaSigma
         self.luminanceSigma = luminanceSigma
@@ -251,6 +288,23 @@ public struct NoiseAnalysis: Codable, Equatable, Sendable {
         self.validTiles = validTiles
         self.frameCount = frameCount
         self.water = water
+        self.analysisBitmapBitsPerComponent = analysisBitmapBitsPerComponent
+    }
+}
+
+/// Value snapshot for future pure calibration. Construction performs no IO or rendering.
+/// A nil analysis means unavailable/incompatible; confidence remains estimator evidence.
+public struct SourceObservations: Sendable {
+    public let kind: MediaKind
+    public let source: SourceColorDescriptor?
+    public let analysis: NoiseAnalysis?
+    public let trim: VideoTrim?
+
+    public init(recipe: EditRecipe) {
+        kind = recipe.kind
+        source = recipe.sourceColor
+        analysis = recipe.noiseAnalysis.flatMap { $0.identity.matches(recipe) ? $0 : nil }
+        trim = recipe.kind == .video ? recipe.videoTrim : nil
     }
 }
 
@@ -308,15 +362,16 @@ public struct EditHistory: Codable, Sendable {
     public init(_ recipe: EditRecipe) { current = recipe }
 
     public mutating func setSourceColor(_ descriptor: SourceColorDescriptor) {
+        let interpretation = descriptor.analysisInterpretation
+        if current.sourceColor?.analysisInterpretation != interpretation { current.noiseAnalysis = nil }
         current.sourceColor = descriptor
-        current.noiseAnalysis = nil
         for index in undoStack.indices where undoStack[index].sourcePath == current.sourcePath {
+            if undoStack[index].sourceColor?.analysisInterpretation != interpretation { undoStack[index].noiseAnalysis = nil }
             undoStack[index].sourceColor = descriptor
-            undoStack[index].noiseAnalysis = nil
         }
         for index in redoStack.indices where redoStack[index].sourcePath == current.sourcePath {
+            if redoStack[index].sourceColor?.analysisInterpretation != interpretation { redoStack[index].noiseAnalysis = nil }
             redoStack[index].sourceColor = descriptor
-            redoStack[index].noiseAnalysis = nil
         }
     }
 

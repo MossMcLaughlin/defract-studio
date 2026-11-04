@@ -7,6 +7,87 @@ import AppKit
 import EditorCore
 
 final class MediaIntegrationTests: XCTestCase {
+    func testTaggedAndUnknownSourceEvidence() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let image = try XCTUnwrap(MediaIO.v2Context.createCGImage(
+            CIImage(color: CIColor(red: 0.3, green: 0.4, blue: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 24)),
+            from: CGRect(x: 0, y: 0, width: 32, height: 24)))
+        for tagged in [false, true] {
+            let url = folder.appendingPathComponent(tagged ? "tagged.jpg" : "HERO12-10bit-HDR.jpg")
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+            let properties: [String: Any] = tagged ? [
+                kCGImagePropertyTIFFDictionary as String: [kCGImagePropertyTIFFMake as String: "Test Make", kCGImagePropertyTIFFModel as String: "Test Camera"],
+                kCGImagePropertyExifDictionary as String: [kCGImagePropertyExifISOSpeedRatings as String: [400], kCGImagePropertyExifExposureTime as String: 0.01, kCGImagePropertyExifFlash as String: 1, "BodySerialNumber": "do-not-store"],
+                kCGImagePropertyGPSDictionary as String: [kCGImagePropertyGPSLatitude as String: 42.123]
+            ] : [:]
+            CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+            let descriptor = try MediaIO.photoSourceColorDescriptor(url: url)
+            XCTAssertEqual(descriptor.metadata?.origin, .imageIO)
+            XCTAssertEqual(descriptor.metadata?.pixelWidth, 32)
+            XCTAssertEqual(descriptor.metadata?.pixelHeight, 24)
+            XCTAssertEqual(descriptor.metadata?.cameraModel, tagged ? "Test Camera" : nil)
+            XCTAssertEqual(descriptor.metadata?.iso, tagged ? 400 : nil)
+            XCTAssertEqual(descriptor.metadata?.exposureSeconds, tagged ? 0.01 : nil)
+            XCTAssertEqual(descriptor.metadata?.flashFired, tagged ? true : nil)
+            let json = String(decoding: try JSONEncoder().encode(descriptor), as: UTF8.self)
+            XCTAssertFalse(json.contains("do-not-store"))
+            XCTAssertFalse(json.contains("42.123"))
+            XCTAssertEqual(descriptor.dynamicRange, .sdr)
+        }
+    }
+
+    @MainActor func testSourceSnapshotReuseAndStaleProjectWork() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ProjectStore(directory: folder.appendingPathComponent("legacy"))
+        let model = EditorModel(store: store)
+        let photo = fixtures.appendingPathComponent("test_media/photos/P8110319.JPG")
+        var recipe = EditRecipe(sourcePath: photo.path, kind: .photo)
+        recipe.sourceColor = try MediaIO.photoSourceColorDescriptor(url: photo)
+        recipe.sourceColor?.metadata = nil // Legacy project without the new optional evidence.
+        let identity = try SourceNoiseAnalysis.identity(recipe: recipe, url: photo)
+        recipe.noiseAnalysis = NoiseAnalysis(identity: identity, chromaSigma: 0.00321, luminanceSigma: 0.00432,
+                                            confidence: 0.8, validTiles: 12, frameCount: 1)
+        model.items = [EditHistory(recipe)]
+        model.select(recipe.id)
+        let project = folder.appendingPathComponent("Snapshot.defractproject")
+        try model.saveProject(to: project)
+        model.newProject()
+        model.openProject(project)
+        XCTAssertNil(model.draft?.sourceColor?.metadata)
+        model.beginGesture()
+        for value in 1...20 { model.change { $0.color.setEasy { $0.waterColor = Double(value) } } }
+        model.endGesture()
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertEqual(model.draft?.noiseAnalysis, recipe.noiseAnalysis)
+        XCTAssertEqual(SourceObservations(recipe: try XCTUnwrap(model.draft)).analysis, recipe.noiseAnalysis)
+        var other = EditRecipe(sourcePath: fixtures.appendingPathComponent("test_media/photos/P7310233.JPG").path, kind: .photo)
+        let otherIdentity = try SourceNoiseAnalysis.identity(recipe: other, url: URL(fileURLWithPath: other.sourcePath))
+        other.noiseAnalysis = NoiseAnalysis(identity: otherIdentity, chromaSigma: 0.00456, luminanceSigma: 0.00567,
+                                           confidence: 0.7, validTiles: 12, frameCount: 1)
+        model.items[0].setNoiseAnalysis(nil)
+        model.items.append(EditHistory(other))
+        model.select(recipe.id)
+        model.select(other.id)
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertEqual(model.selectedID, other.id)
+        XCTAssertEqual(model.draft?.noiseAnalysis, other.noiseAnalysis)
+        try model.saveProject(to: project)
+        model.newProject()
+        model.importURLs([fixtures.appendingPathComponent("test_media/videos/GX011247.MP4")])
+        try model.saveProject(to: project)
+        model.newProject()
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertNil(model.draft)
+        XCTAssertNil(model.player)
+        XCTAssertNil(model.image)
+        XCTAssertNil(model.error)
+    }
+
     private var fixtures: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     }
@@ -171,6 +252,12 @@ final class MediaIntegrationTests: XCTestCase {
         XCTAssertEqual(standard.dynamicRange, .sdr)
         XCTAssertNotNil(high.primaries)
         XCTAssertNotNil(still.profile)
+        XCTAssertEqual(high.metadata?.origin, .coreMediaFormatDescription)
+        XCTAssertTrue(["hvc1", "hev1"].contains(high.metadata?.format ?? ""))
+        XCTAssertEqual(high.metadata?.pixelWidth, 5312)
+        XCTAssertEqual(high.metadata?.pixelHeight, 2988)
+        XCTAssertNil(high.metadata?.cameraModel)
+        XCTAssertEqual(still.metadata?.origin, .imageIO)
     }
 
     func testV6PhotoSRGBConversionAndEncodedDither() throws {
@@ -231,9 +318,15 @@ final class MediaIntegrationTests: XCTestCase {
                              ("test_media/videos/GX011247.MP4", MediaKind.video)] {
             let url = fixtures.appendingPathComponent(path)
             var recipe = EditRecipe(sourcePath: url.path, kind: kind)
+            let metadataStart = CFAbsoluteTimeGetCurrent()
             recipe.sourceColor = try await MediaIO.sourceColorDescriptor(url: url, kind: kind)
+            let metadataMS = (CFAbsoluteTimeGetCurrent() - metadataStart) * 1000
             let identity = try SourceNoiseAnalysis.identity(recipe: recipe, url: url)
+            let analysisStart = CFAbsoluteTimeGetCurrent()
             let result = try await SourceNoiseAnalysis.analyze(url: url, recipe: recipe, identity: identity)
+            print("TASK02_COST \(path) metadata_ms=\(metadataMS) analysis_ms=\((CFAbsoluteTimeGetCurrent() - analysisStart) * 1000) analysis_bitmap_bits=\(String(describing: result.analysisBitmapBitsPerComponent)) source_bits=\(String(describing: recipe.sourceColor?.sourceBitDepth))")
+            if kind == .photo { XCTAssertNil(result.analysisBitmapBitsPerComponent) }
+            else { XCTAssertGreaterThan(try XCTUnwrap(result.analysisBitmapBitsPerComponent), 0) }
             XCTAssertEqual(result.identity, identity)
             XCTAssertEqual(result.frameCount, kind == .photo ? 1 : 3)
             XCTAssertGreaterThanOrEqual(result.validTiles, 5)
@@ -868,4 +961,5 @@ final class MediaIntegrationTests: XCTestCase {
         XCTAssertEqual(reopened.draft?.id, recipe.id)
         XCTAssertEqual(reopened.draft?.sourcePath, recipe.sourcePath)
     }
+
 }
