@@ -852,7 +852,8 @@ final class MediaIntegrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = ProjectStore(directory: folder.appendingPathComponent("legacy"))
         let source = fixtures.appendingPathComponent("test_media/photos/P7310233.JPG")
-        let recipe = EditRecipe(sourcePath: source.path, kind: .photo)
+        var recipe = EditRecipe(sourcePath: source.path, kind: .photo)
+        recipe.lastModified = Date(timeIntervalSince1970: 1_700_000_000)
         try store.save(EditHistory(recipe))
         let model = EditorModel(store: store)
         XCTAssertTrue(model.projectDirty)
