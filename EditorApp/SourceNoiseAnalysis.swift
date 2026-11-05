@@ -16,14 +16,17 @@ enum SourceNoiseAnalysis {
     static func analyze(url: URL, recipe: EditRecipe, identity: NoiseAnalysisIdentity) async throws -> NoiseAnalysis {
         var tiles: [NoiseEstimator.Tile] = []
         var waterFrames: [WaterEstimator.Frame] = []
+        var sceneFrames: [SceneAnalysis] = []
+        let includeScene = recipe.sourceColor?.dynamicRange != .hlg && recipe.sourceColor?.dynamicRange != .pq
         var frameCount = 0
         var bitmapDepths: [Int] = []
         if recipe.kind == .photo {
             try Task.checkCancellation()
             let source = try MediaIO.photoImage(url: url)
-            let result = try analyzeFrame(source, includeWater: (recipe.rendererVersion ?? 1) >= 5)
+            let result = try analyzeFrame(source, includeWater: (recipe.rendererVersion ?? 1) >= 5, includeScene: includeScene)
             tiles += result.tiles
             if let water = result.water { waterFrames.append(water) }
+            if let scene = result.scene { sceneFrames.append(scene) }
             frameCount = 1
         } else {
             let asset = AVURLAsset(url: url)
@@ -38,9 +41,10 @@ enum SourceNoiseAnalysis {
                 let second = start + (end - start) * fraction
                 let image = try await generator.image(at: CMTime(seconds: second, preferredTimescale: 600)).image
                 bitmapDepths.append(image.bitsPerComponent)
-                let result = try analyzeFrame(CIImage(cgImage: image), includeWater: (recipe.rendererVersion ?? 1) >= 5)
+                let result = try analyzeFrame(CIImage(cgImage: image), includeWater: (recipe.rendererVersion ?? 1) >= 5, includeScene: includeScene)
                 tiles += result.tiles
                 if let water = result.water { waterFrames.append(water) }
+                if let scene = result.scene { sceneFrames.append(scene) }
                 frameCount += 1
             }
         }
@@ -48,13 +52,14 @@ enum SourceNoiseAnalysis {
         var summary = NoiseEstimator.summarize(tiles, identity: identity, frameCount: frameCount)
         summary.analysisBitmapBitsPerComponent = bitmapDepths.min()
         if (recipe.rendererVersion ?? 1) >= 5 { summary.water = WaterEstimator.summarize(waterFrames) }
+        summary.scene = SceneEstimator.summarize(sceneFrames, noise: summary)
         return summary
     }
 
-    private static func analyzeFrame(_ source: CIImage, includeWater: Bool) throws
-        -> (tiles: [NoiseEstimator.Tile], water: WaterEstimator.Frame?) {
+    private static func analyzeFrame(_ source: CIImage, includeWater: Bool, includeScene: Bool) throws
+        -> (tiles: [NoiseEstimator.Tile], water: WaterEstimator.Frame?, scene: SceneAnalysis?) {
         let extent = source.extent.integral
-        guard extent.width >= 128, extent.height >= 128 else { return ([], nil) }
+        guard extent.width >= 128, extent.height >= 128 else { return ([], nil, nil) }
         let scale = min(1, 1024 / max(extent.width, extent.height))
         let width = max(1, Int((extent.width * scale).rounded()))
         let height = max(1, Int((extent.height * scale).rounded()))
@@ -69,6 +74,8 @@ enum SourceNoiseAnalysis {
                            format: .RGBAf, colorSpace: space)
         }
         let water = includeWater ? WaterEstimator.frame(pixels, width: width, height: height) : nil
+        let scene = includeWater && includeScene
+            ? SceneEstimator.frame(pixels, width: width, height: height, waterConfidence: water?.confidence ?? 0) : nil
         func sample(_ x: Int, _ y: Int) -> (Double, Double) {
             let offset = (min(height - 1, max(0, y)) * width + min(width - 1, max(0, x))) * 4
             let alpha = Double(pixels[offset + 3])
@@ -102,6 +109,6 @@ enum SourceNoiseAnalysis {
             }
             if let estimate = NoiseEstimator.tile(tile, width: 128, height: 128) { estimates.append(estimate) }
         }
-        return (estimates, water)
+        return (estimates, water, scene)
     }
 }

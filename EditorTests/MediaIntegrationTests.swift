@@ -64,6 +64,7 @@ final class MediaIntegrationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(800))
         XCTAssertEqual(model.draft?.noiseAnalysis, recipe.noiseAnalysis)
         XCTAssertEqual(SourceObservations(recipe: try XCTUnwrap(model.draft)).analysis, recipe.noiseAnalysis)
+        XCTAssertNil(SourceObservations(recipe: try XCTUnwrap(model.draft)).scene)
         var other = EditRecipe(sourcePath: fixtures.appendingPathComponent("test_media/photos/P7310233.JPG").path, kind: .photo)
         let otherIdentity = try SourceNoiseAnalysis.identity(recipe: other, url: URL(fileURLWithPath: other.sourcePath))
         other.noiseAnalysis = NoiseAnalysis(identity: otherIdentity, chromaSigma: 0.00456, luminanceSigma: 0.00567,
@@ -333,6 +334,16 @@ final class MediaIntegrationTests: XCTestCase {
             XCTAssertGreaterThan(result.confidence, 0)
             XCTAssertTrue(result.chromaSigma.isFinite && result.luminanceSigma.isFinite)
             XCTAssertTrue((0...1).contains(result.confidence))
+            XCTAssertEqual(result.scene?.version, 1)
+            XCTAssertEqual(result.scene?.frameCount, result.frameCount)
+            print("TASK03_SCENE \(path) \(String(describing: result.scene))")
+            if path.hasSuffix("P8110319.JPG") {
+                var flagged = recipe
+                flagged.sourceColor?.dynamicRange = .hlg
+                let flaggedIdentity = try SourceNoiseAnalysis.identity(recipe: flagged, url: url)
+                let declined = try await SourceNoiseAnalysis.analyze(url: url, recipe: flagged, identity: flaggedIdentity)
+                XCTAssertNil(declined.scene) // Contradictory HDR evidence is not a verified SDR scene profile.
+            }
             print("CP4_ANALYSIS \(path) chroma=\(result.chromaSigma) luma=\(result.luminanceSigma) confidence=\(result.confidence) tiles=\(result.validTiles) frames=\(result.frameCount)")
             print("CP5_WATER \(path) rgb=\(String(describing: result.water.map { [$0.red, $0.green, $0.blue] })) confidence=\(result.water?.confidence ?? 0) samples=\(result.water?.samples ?? 0) frames=\(result.water?.frameCount ?? 0)")
         }
@@ -961,5 +972,4 @@ final class MediaIntegrationTests: XCTestCase {
         XCTAssertEqual(reopened.draft?.id, recipe.id)
         XCTAssertEqual(reopened.draft?.sourcePath, recipe.sourcePath)
     }
-
 }

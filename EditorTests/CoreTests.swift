@@ -4,6 +4,100 @@ import AppKit
 import EditorCore
 
 final class CoreTests: XCTestCase {
+    private func scene(_ color: (Int, Int) -> (Float, Float, Float)) -> SceneAnalysis? {
+        let width = 192, height = 128
+        var pixels = [Float](repeating: 1, count: width * height * 4)
+        for y in 0..<height { for x in 0..<width {
+            let rgb = color(x, y), i = (y * width + x) * 4
+            pixels[i] = rgb.0; pixels[i + 1] = rgb.1; pixels[i + 2] = rgb.2
+        } }
+        let water = WaterEstimator.frame(pixels, width: width, height: height)
+        return SceneEstimator.frame(pixels, width: width, height: height, waterConfidence: water?.confidence ?? 0)
+    }
+
+    func testSceneObservationsAndConservativeFallbacks() throws {
+        let blue = try XCTUnwrap(scene { _, _ in (0.03, 0.12, 0.32) })
+        XCTAssertGreaterThan(try XCTUnwrap(blue.water).blue, 0.6)
+        XCTAssertGreaterThan(blue.water!.confidence, 0.5)
+        XCTAssertNotNil(scene { _, _ in (-0.005, 0.12, 0.32) }?.water)
+        let aqua = try XCTUnwrap(scene { _, _ in (0.03, 0.3, 0.3) })
+        XCTAssertEqual(aqua.water?.aqua, 1)
+        let green = try XCTUnwrap(scene { _, _ in (0.03, 0.3, 0.07) })
+        XCTAssertGreaterThan(green.water!.green, 0.8)
+        XCTAssertLessThan(green.water!.confidence, 0.4) // Green foreground cannot be certified as water.
+        let gray = try XCTUnwrap(scene { _, _ in (0.3, 0.3, 0.3) })
+        XCTAssertNil(gray.water)
+        XCTAssertEqual(gray.tone.p50, 0.3, accuracy: 0.001)
+        let dark = try XCTUnwrap(scene { _, _ in (0.0005, 0.001, 0.003) })
+        XCTAssertGreaterThan(dark.warm.redDeficiency, 0.7)
+        XCTAssertEqual(dark.warm.usableRedFraction, 0)
+        XCTAssertEqual(dark.warm.confidence, 0)
+        XCTAssertEqual(dark.tone.shadowFraction, 1)
+        let warm = try XCTUnwrap(scene { _, _ in (0.5, 0.25, 0.1) })
+        XCTAssertEqual(warm.warm.warmPixelFraction, 1)
+        XCTAssertEqual(warm.warm.redDeficiency, 0)
+        let clipped = try XCTUnwrap(scene { _, _ in (1.2, 1, 1) })
+        XCTAssertEqual(clipped.tone.highlightRiskFraction, 1)
+        XCTAssertNil(clipped.water)
+        let texture = try XCTUnwrap(scene { x, _ in x % 2 == 0 ? (0.03, 0.12, 0.32) : (0.6, 0.3, 0.1) })
+        XCTAssertNil(texture.water)
+        XCTAssertNil(SceneEstimator.frame([Float](repeating: 0, count: 32 * 32 * 4), width: 32, height: 32, waterConfidence: 1))
+        XCTAssertEqual(scene { _, _ in (0.03, 0.12, 0.32) }, blue)
+    }
+
+    func testSceneHueContinuityAndRobustVideoAggregate() throws {
+        var previous: SceneAnalysis.Water?
+        for step in 0...60 {
+            let hue = 120 + Double(step) * 2
+            let color: (Float, Float, Float) = hue <= 180
+                ? (0.03, 0.3, Float(0.03 + 0.27 * (hue - 120) / 60))
+                : (0.03, Float(0.3 - 0.27 * (hue - 180) / 60), 0.3)
+            let water = try XCTUnwrap(scene { _, _ in color }?.water)
+            if let previous {
+                XCTAssertLessThan(abs(water.blue - previous.blue), 0.04)
+                XCTAssertLessThan(abs(water.green - previous.green), 0.04)
+            }
+            previous = water
+        }
+        let blue = try XCTUnwrap(scene { _, _ in (0.03, 0.12, 0.32) })
+        let outlier = try XCTUnwrap(scene { _, _ in (1, 1, 1) })
+        let recipe = EditRecipe(sourcePath: "/test", kind: .video)
+        let noise = NoiseAnalysis(identity: NoiseAnalysisIdentity(recipe: recipe, fileSize: 1, modificationTime: 1),
+                                  chromaSigma: 0.01, luminanceSigma: 0.01, confidence: 1, validTiles: 12, frameCount: 3)
+        let result = try XCTUnwrap(SceneEstimator.summarize([blue, outlier, blue], noise: noise))
+        XCTAssertEqual(result.tone.p50, blue.tone.p50)
+        XCTAssertEqual(try XCTUnwrap(result.water).blue, blue.water!.blue, accuracy: 1e-12)
+        XCTAssertLessThan(result.water!.confidence, blue.water!.confidence)
+        XCTAssertEqual(result, SceneEstimator.summarize([outlier, blue, blue], noise: noise))
+        XCTAssertEqual(result.frameCount, 3)
+    }
+
+    func testScenePersistenceVersionAndUnchangedGrade() throws {
+        var recipe = EditRecipe(sourcePath: "/test", kind: .photo)
+        recipe.color.setEasy { $0.waterColor = 50; $0.colorRecovery = 40 }
+        recipe.noiseAnalysis = NoiseAnalysis(identity: NoiseAnalysisIdentity(recipe: recipe, fileSize: 1, modificationTime: 1),
+                                            chromaSigma: 0.01, luminanceSigma: 0.01, confidence: 1, validTiles: 12, frameCount: 1)
+        let source = noisyEdgeImage()
+        let before = floatPixels(RenderPlan(recipe: recipe).grade(source))
+        XCTAssertNil(SourceObservations(recipe: recipe).scene)
+        recipe.noiseAnalysis?.scene = scene { _, _ in (0.03, 0.12, 0.32) }
+        XCTAssertEqual(floatPixels(RenderPlan(recipe: recipe).grade(source)), before)
+        let restored = try JSONDecoder().decode(EditRecipe.self, from: JSONEncoder().encode(recipe))
+        XCTAssertEqual(SourceObservations(recipe: restored).scene, recipe.noiseAnalysis?.scene)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(recipe)) as? [String: Any])
+        var analysis = try XCTUnwrap(json["noiseAnalysis"] as? [String: Any])
+        analysis["scene"] = ["version": 999, "futureObservation": true]
+        json["noiseAnalysis"] = analysis
+        let unknown = try JSONDecoder().decode(EditRecipe.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(SourceObservations(recipe: unknown).scene)
+        XCTAssertEqual(unknown.noiseAnalysis?.water, recipe.noiseAnalysis?.water)
+        recipe.noiseAnalysis?.scene?.version = 999
+        XCTAssertNil(SourceObservations(recipe: recipe).scene)
+        recipe.noiseAnalysis?.scene?.version = 1
+        recipe.sourcePath = "/other"
+        XCTAssertNil(SourceObservations(recipe: recipe).scene)
+    }
+
     func testSourceObservationsPreserveInterpretationAndLegacyJSON() throws {
         let legacy = Data(#"{"sourceBitDepth":10,"dynamicRange":"sdr","transfer":"ITU_R_709_2","evidence":"CoreMedia format description"}"#.utf8)
         let descriptor = try JSONDecoder().decode(SourceColorDescriptor.self, from: legacy)

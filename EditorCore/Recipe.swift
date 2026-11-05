@@ -277,6 +277,7 @@ public struct NoiseAnalysis: Codable, Equatable, Sendable {
     public var water: WaterAnalysis?
     /// Precision of the analysis CGImage when observed, never inferred source precision.
     public var analysisBitmapBitsPerComponent: Int?
+    public var scene: SceneAnalysis?
 
     public init(identity: NoiseAnalysisIdentity, chromaSigma: Double, luminanceSigma: Double,
                 confidence: Double, validTiles: Int, frameCount: Int, water: WaterAnalysis? = nil,
@@ -290,6 +291,25 @@ public struct NoiseAnalysis: Codable, Equatable, Sendable {
         self.water = water
         self.analysisBitmapBitsPerComponent = analysisBitmapBitsPerComponent
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case identity, chromaSigma, luminanceSigma, confidence, validTiles, frameCount, water
+        case analysisBitmapBitsPerComponent, scene
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        identity = try values.decode(NoiseAnalysisIdentity.self, forKey: .identity)
+        chromaSigma = try values.decode(Double.self, forKey: .chromaSigma)
+        luminanceSigma = try values.decode(Double.self, forKey: .luminanceSigma)
+        confidence = try values.decode(Double.self, forKey: .confidence)
+        validTiles = try values.decode(Int.self, forKey: .validTiles)
+        frameCount = try values.decode(Int.self, forKey: .frameCount)
+        water = try values.decodeIfPresent(WaterAnalysis.self, forKey: .water)
+        analysisBitmapBitsPerComponent = try values.decodeIfPresent(Int.self, forKey: .analysisBitmapBitsPerComponent)
+        // Optional preparatory observations must not prevent recovery of a working saved grade.
+        scene = try? values.decode(SceneAnalysis.self, forKey: .scene)
+    }
 }
 
 /// Value snapshot for future pure calibration. Construction performs no IO or rendering.
@@ -299,6 +319,10 @@ public struct SourceObservations: Sendable {
     public let source: SourceColorDescriptor?
     public let analysis: NoiseAnalysis?
     public let trim: VideoTrim?
+    public var scene: SceneAnalysis? {
+        guard let scene = analysis?.scene, scene.version == 1, scene.domain == "extended-linear-sRGB" else { return nil }
+        return scene
+    }
 
     public init(recipe: EditRecipe) {
         kind = recipe.kind

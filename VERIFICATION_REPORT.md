@@ -4,6 +4,40 @@ Last updated: 2026-11-04. This is the current status record; earlier gate-by-gat
 
 ## Build and automated tests
 
+**Adaptive Easy TASK 03 (2026-11-04), baseline `c370a62`:** added separately versioned, optional scene observations from the existing source overview: continuous blue/aqua/green proportions with candidate coverage/support; red deficiency versus above-floor usable red and warm-pixel fractions; linear-light tonal percentiles and shadow/highlight risk. Existing noise/water estimates, mappings, kernels, masks, preview/export and UI are unchanged. Old compatible snapshots remain valid with unavailable scene data; new fields never trigger legacy reanalysis or artistic migration. No new source frames/readbacks or per-playback-frame analysis. Contract, confidence definitions and TASK 04 scope are in `DEV_NOTES.md`.
+
+Release before/after probes on the same M1/16 GiB / macOS 26.5.2 / Xcode 26.6 used P8110319 and GX011247, source/trim defaults, two direct analyses per source in separate fresh test processes. These recompute, not cache hits; OS caches/system load were uncontrolled.
+
+| Cost (ms) | Before | After |
+|---|---:|---:|
+| Metadata photo / video | 4.83 / 15.69 | 4.06 / 12.10 |
+| Photo analysis first / repeat | 114.78 / 65.42 | 102.56 / 68.85 |
+| GoPro analysis first / repeat | 591.74 / 478.80 | 642.07 / 498.52 |
+| Added scene CPU, median / p95 | — | 0.398 / 0.416 |
+
+The single paired repeated analysis increased 3.43 ms (~5.2%) for photo and 19.72 ms (~4.1%) for video; this is not a statistically established regression or speedup. The isolated CPU probe used a 768×1024 all-water synthetic overview, three warmups/30 samples, and 6144 bounded sample positions; it excludes decode/readback and does not establish total UI or playback latency. No rendering optimization or preview quality reduction was made. Temporary methods are retained in ignored `.handoff/current/TASK03_DIAGNOSTICS.swift` and removed from the test target; logs `/tmp/defract-task03-{before,after,cpu}.log` retain exact results.
+
+Actual source observations (blue/aqua/green are proportions of qualifying candidates, not whole-image semantic labels):
+
+| Media | Blue / aqua / green | Candidate coverage | Water confidence | Usable red / warm confidence |
+|---|---|---:|---:|---|
+| P8110319.JPG | .721 / .279 / 0 | .573 | .263 | 0 / 0 |
+| P7310233.JPG | .883 / .117 / 0 | .666 | .470 | .0018 / .039 |
+| GX011247.MP4, three-frame aggregate | .625 / .375 / 0 | .910 | .444 | 0 / 0 |
+
+All three are red-deficient in this domain; that does not assert physically recoverable red. A six-thumbnail contact sheet from the authorized `Pictures/defract_test_media/defract_test_1` pool was inspected; three reef/turtle/coral photos (`02CAB4B8…`, `0FA3CBD4…`, `1AFE2CE6…`) were analyzed with unchanged SHA-256. Their candidate coverage was .100/.187/.134 and **water confidence zero**, appropriately declining a confident water grade despite some blue/aqua pixels. Usable red fractions .616/.836/.833 and warm confidence .711/.840/.834 show that deficiency and above-floor signal are distinct proxies. This is bounded heuristic evidence, not aesthetic or semantic ground truth. Real green-water, dry-land, strobe, night, HDR/Log/RAW coverage remains unverified; synthetic tests cover green/blue/aqua, smooth hue transition, textured foreground, gray, dim red-poor, warm, clipped/extended and transparent cases. No new calibration coefficients are approved by this task.
+
+Focused tests passed **5/5** after an initial aggregation assertion was corrected for ~6×10⁻¹⁴ normalization roundoff (1e-12 tolerance). Tests cover deterministic profiles, green ambiguity, negative working channels, tone domain, robust frame aggregation, optional/unknown scene payloads, serialization and pixel-identical existing grades. The final suite additionally checks contradictory HDR evidence declining scene output, cache/legacy project reuse, source/trim and stale work behavior, historical renders, exports/audio/orientation and source integrity. Final Release build **succeeded** and the full suite passed **65 tests, 0 failures, 0 skips** in **64.7 s**. The earlier Main10 temporary-file failure did not recur. Logs: `/tmp/defract-task03-build.log`, `/tmp/defract-task03-full.log`, `/tmp/defract-task03-focused-final.log`, `/tmp/defract-task03-additional.log`. No GUI testing was required/performed.
+
+The known full-resolution joint Clarity+Dehaze stair-step defect was not altered; its TASK 01 crop gate remains required before TASK 05. TASK 04 should be restricted to a versioned, pure, confidence-weighted Water Color mapping and explicit fallback. Medium-confidence blue/aqua evidence is available; real green-water response and artistic coefficients still need review. Do not interpret low-confidence statistics as a preset or expand into the later performance phase.
+
+```sh
+xcodebuild build -project EditorApp.xcodeproj -scheme EditorApp -configuration Release -destination 'platform=macOS' -derivedDataPath /tmp/defract-adaptive-task03 CODE_SIGNING_ALLOWED=NO
+xcodebuild test -project EditorApp.xcodeproj -scheme EditorApp -configuration Release -destination 'platform=macOS' -derivedDataPath /tmp/defract-adaptive-task03 CODE_SIGNING_ALLOWED=NO
+```
+
+### Prior TASK 02 record
+
 **Adaptive Easy TASK 02 (2026-11-04), baseline `d67a5d7`:** extended the existing source descriptor with optional whitelisted capture tags and added the derived immutable `SourceObservations` boundary. Existing video analysis now records the precision of its already-decoded CGImages separately from tagged source depth. No new decodes, readbacks, estimators, grading operators, calibration coefficients or UI changes. Informational metadata is excluded from existing interpretation identity; metadata-only updates preserve analyses, while technical interpretation/source/trim changes retain invalidation. Old projects decode absent fields as nil and keep compatible snapshots. Contract and TASK 03 recommendation are in `DEV_NOTES.md`.
 
 The initial six focused tests passed; final regression coverage includes: legacy/unknown descriptor decode and observation persistence, compatible identity despite capture enrichment, technical/source/trim rejection, unchanged graded pixels, tagged/absent photo camera/exposure evidence (including exclusion of GPS/serial fields), real 8-/10-bit SDR descriptors, real analysis bitmap precision, legacy project snapshot reuse over slider changes, and cancellation across selection/project switches. A synthetic filename advertising HERO12/10-bit/HDR did not create camera/HDR evidence. Video camera/exposure remain unknown; real untagged video and HDR/Log/RAW compatibility are not newly verified. No GUI automation was required/performed. The existing Clarity+Dehaze artifact remains open and its TASK 01 fixed crop gate is unchanged.
