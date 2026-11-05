@@ -2,7 +2,7 @@
 
 ## Core rule
 
-New imports store schema/renderer version 6 and source-color evidence. Saved renderers 1–5 retain their original appearance and Easy mapping; they are never migrated automatically. Renderers 2–6 use an extended-linear-sRGB RGBAh Core Image working context. Renderer 5 retains renderer 3's color math and renderer 4's source protection, adding spatial Visibility effects. Renderer 6 adds an output stage after framing and an explicit SDR delivery conversion. HDR/Log normalization remains unsupported.
+New UI imports store schema/renderer version 6, Easy mapping 3 and source-color evidence. Existing mapping-1/2 recipes keep their prior appearance. Saved renderers 1–5 retain their original appearance and Easy mapping; they are never migrated automatically. Renderers 2–6 use an extended-linear-sRGB RGBAh Core Image working context. Renderer 5 retains renderer 3's color math and renderer 4's source protection, adding spatial Visibility effects. Renderer 6 adds an output stage after framing and an explicit SDR delivery conversion. HDR/Log normalization remains unsupported.
 
 Renderer 3 applies native `CITemperatureAndTint` in the linear working context, with the target-neutral direction inverted so positive Temperature warms and positive Tint moves magenta. The zero vector bypasses the filter. Exposure multiplies straight linear RGB by `2^EV` without intermediate clipping. A 4096-sample log-luminance tone curve uses an 18% gray pivot and Gaussian light-control lobes; pool-adjacent-violators projection enforces at least 0.05 log-space slope under opposing extreme settings. Its luminance gain is smoothly limited to 0.125...8.
 
@@ -18,7 +18,31 @@ V6 photo output converts through the shared float CIContext to tagged 8-bit sRGB
 
 There is **one actual set of color adjustments**. Easy slider coordinates contribute a deterministic `base` vector; Advanced edits contribute a `manualDelta` vector. The renderer and Advanced UI use `effective = clamp(base + manualDelta, parameterAllowedRange)`. The stored, unclamped delta remains intact to allow reversal of an Easy change; numeric Advanced controls show the **clamped rendered value**. A new Advanced target sets `manualDelta = requestedEffective - currentBase`. Switching tabs never changes results. Store Easy controls + manual deltas + masks; don't overwrite manual values on Easy movement.
 
-All Easy parameters start at neutral. Each Easy component derives from its absolute slider position, **not accumulated incremental floating-point changes**. Contribution vectors add together so overlapping edits remain predictable. Historical v1–v4 projects keep `underwaterMappingVersion: 1`; v5 and newer imports use version 2. Both mappings remain executable, and saved projects are never silently recalculated under the new mapping.
+All Easy parameters start at neutral. Each Easy component derives from its absolute slider position, **not accumulated incremental floating-point changes**. Contribution vectors add together so overlapping edits remain predictable. Historical v1–v4 projects keep `underwaterMappingVersion: 1`; v5 and pre-adaptation v6 recipes keep version 2. New UI imports use version 3, described below. All mappings remain executable; saved projects are never silently recalculated.
+
+## Source-aware Water Color — mapping 3
+
+Only Water Color changes in this mapping; Recovery, Light and Visibility retain mapping-2 coefficients. The pixel renderer is unchanged. The evaluator uses the compatible, persisted source/trim water profile, never a camera label or a current video frame. Values below are **provisional engine parameter units**, not Lightroom settings or calibrated camera responses.
+
+Let `u = min(1, abs(WaterColor)/100)`, `s = u²(3−2u)`, and `k = c²(3−2c)` for the valid water confidence `c`. Normalize the nonnegative blue/aqua/green proportions to `b/a/g`. Invalid/unavailable/zero-confidence evidence gives `k=0` (generic fallback). Zero Water Color returns an exactly neutral vector. The smoothstep coordinate response has zero slope at zero and full limits.
+
+For positive Water Color, multiply each expression by `s`:
+
+| Existing parameter | Full-scale expression |
+|---|---:|
+| Green Hue | `30 k (g + 0.4 a)` |
+| Aqua Hue | `16 + 24 k (a + 0.6 g) − 8 k b` |
+| Green Saturation | `−8 k g` |
+| Aqua Saturation | `−3 − 5 k a` |
+| Blue Saturation | `−2 + 4 k b` |
+| Aqua Luminance | `2 + 4 k a` |
+| Blue Luminance | `1` |
+
+This starts with restrained aqua shaping when evidence is weak, lets trusted aqua/green steer more, and reduces extra hue rotation for already blue water. It deliberately adds no global Temperature/Tint or Whites contribution, avoiding the broad foreground cast of the old positive Water curve. It cannot isolate a foreground sharing water hues. Green confidence is already conservative in scene version 1; the mapping does not force a categorical tropical-blue conversion.
+
+For negative Water Color, Hue stays zero. Aqua Saturation is `−s(8+4ka)`, Blue Saturation `−s(10+4kb)`, Aqua Luminance `2s`, and Blue Luminance `3s`; all other Water contributions are zero. This softens blue intensity without reversing positive hue shifts into green/magenta. Generic fallback remains useful but mild; naturally green or ambiguous scenes are not promised dramatic correction.
+
+The evaluated Water vector is persisted in `ColorState.waterColorContribution` and stays fixed when other Easy sliders move. Manual deltas are independent. Drag-time source observations are frozen by the editor; analysis completion, tab switching, playback and reopen do not re-evaluate the grade. A later Water edit can use a new compatible source snapshot. Historical mapping-1/2 Water tables below are preserved verbatim and do not use scene observations.
 
 ## Canonical Advanced controls
 
@@ -49,7 +73,7 @@ Initial sliders, saved as integers:
 
 Each slider maps to **all named relevant Advanced controls**, not to a separate invisible effect. These *provisional*, deliberately conservative lookup knots are specified below; values are **Advanced UI units** except Exposure (EV). Omitted parameters = 0. Use piecewise-linear interpolation between knot values for v1; fit smooth monotone splines only after user-led color testing. This avoids an expensive/fragile curve-fitting system before we have sample target grades.
 
-### Water Color curve — sample knots
+### Historical Water Color curve — mapping 1/2 sample knots
 
 | Easy value | Temp | Tint | Green Hue | Aqua Hue | Green Sat | Aqua Sat | Blue Sat | Blue Lum | Whites |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|

@@ -489,7 +489,7 @@ struct EditorView: View {
                             description: String, endpoints: (String, String)? = nil) -> some View {
         InspectorSliderRow(title: title, value: String(format: "%+.0f", model.draft?.color.easy[keyPath: key] ?? 0),
                            selection: Binding(get: { model.draft?.color.easy[keyPath: key] ?? 0 }, set: { value in
-                model.change { $0.color.setEasy { $0[keyPath: key] = value.rounded() } }
+                model.setEasy { $0[keyPath: key] = value.rounded() }
             }), range: range, onEditingChanged: { editing in editing ? model.beginGesture() : model.endGesture() },
                            description: description, endpoints: endpoints)
     }

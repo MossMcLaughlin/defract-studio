@@ -57,12 +57,21 @@ public struct ColorState: Codable, Equatable, Sendable {
     public private(set) var manualDelta = AdjustmentVector()
     public private(set) var effective = AdjustmentVector()
     public var underwaterMappingVersion = 1
+    public private(set) var waterColorContribution: AdjustmentVector?
 
     public init(mappingVersion: Int = 1) { underwaterMappingVersion = mappingVersion }
 
-    public mutating func setEasy(_ update: (inout EasySettings) -> Void) {
+    public mutating func setEasy(_ update: (inout EasySettings) -> Void, observations: SourceObservations? = nil) {
+        let previousWater = easy.waterColor
         update(&easy)
-        base = EasyMapping.evaluate(easy, version: underwaterMappingVersion)
+        if underwaterMappingVersion == 3 {
+            if waterColorContribution == nil || easy.waterColor != previousWater {
+                waterColorContribution = WaterColorCalibration.evaluate(easy.waterColor, observations: observations)
+            }
+            var other = easy
+            other.waterColor = 0
+            base = EasyMapping.evaluate(other, version: 2).adding(waterColorContribution ?? AdjustmentVector())
+        } else { base = EasyMapping.evaluate(easy, version: underwaterMappingVersion) }
         effective = base.adding(manualDelta, clamp: true)
     }
 
@@ -85,6 +94,45 @@ public struct ColorState: Codable, Equatable, Sendable {
         easy = EasySettings()
         base = AdjustmentVector()
         effective = base.adding(manualDelta, clamp: true)
+        waterColorContribution = nil
+    }
+}
+
+/// Mapping 3 uses only ordinary mixer parameters. No media IO or per-frame evaluation.
+public enum WaterColorCalibration {
+    public static func evaluate(_ coordinate: Double, observations: SourceObservations?) -> AdjustmentVector {
+        guard coordinate.isFinite, coordinate != 0 else { return AdjustmentVector() }
+        let u = min(1, abs(coordinate) / 100)
+        let amount = u * u * (3 - 2 * u)
+        var steering = 0.0, blue = 0.0, aqua = 0.0, green = 0.0
+        if observations?.source?.dynamicRange != .hlg, observations?.source?.dynamicRange != .pq,
+           let water = observations?.scene?.water,
+           [water.confidence, water.blue, water.aqua, water.green].allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) {
+            let total = water.blue + water.aqua + water.green
+            if total > 0 {
+                blue = water.blue / total; aqua = water.aqua / total; green = water.green / total
+                let confidence = water.confidence
+                steering = confidence * confidence * (3 - 2 * confidence)
+            }
+        }
+        var result = AdjustmentVector()
+        if coordinate > 0 {
+            // Full-scale generic shaping is mild; trusted aqua/green steers hue more than blue.
+            result[.greenHue] = amount * 30 * steering * (green + 0.4 * aqua)
+            result[.aquaHue] = amount * (16 + 24 * steering * (aqua + 0.6 * green) - 8 * steering * blue)
+            result[.greenSaturation] = -amount * 8 * steering * green
+            result[.aquaSaturation] = -amount * (3 + 5 * steering * aqua)
+            result[.blueSaturation] = amount * (-2 + 4 * steering * blue)
+            result[.aquaLuminance] = amount * (2 + 4 * steering * aqua)
+            result[.blueLuminance] = amount
+        } else {
+            // Softening has no hue rotation: negative Water Color cannot reverse blue into green.
+            result[.aquaSaturation] = -amount * (8 + 4 * steering * aqua)
+            result[.blueSaturation] = -amount * (10 + 4 * steering * blue)
+            result[.aquaLuminance] = 2 * amount
+            result[.blueLuminance] = 3 * amount
+        }
+        return result
     }
 }
 
@@ -134,8 +182,10 @@ public enum EasyMapping {
         return vector
     }
 
-    public static func evaluate(_ easy: EasySettings, version: Int = 1) -> AdjustmentVector {
-        interpolate(easy.waterColor, knots: water)
+    public static func evaluate(_ easy: EasySettings, version: Int = 1, observations: SourceObservations? = nil) -> AdjustmentVector {
+        let waterValue = version == 3 ? WaterColorCalibration.evaluate(easy.waterColor, observations: observations)
+            : interpolate(easy.waterColor, knots: water)
+        return waterValue
             .adding(interpolate(easy.colorRecovery, knots: recovery))
             .adding(interpolate(easy.light, knots: light))
             .adding(interpolate(easy.visibility, knots: version >= 2 ? visibilityV2 : visibilityV1))
@@ -351,12 +401,12 @@ public struct EditRecipe: Codable, Equatable, Sendable {
     public var lastExportedAt: Date?
     public var lastModified = Date()
 
-    public init(sourcePath: String, kind: MediaKind) {
+    public init(sourcePath: String, kind: MediaKind, mappingVersion: Int = 2) {
         self.sourcePath = sourcePath
         self.kind = kind
         self.schemaVersion = 6
         self.rendererVersion = 6
-        self.color = ColorState(mappingVersion: 2)
+        self.color = ColorState(mappingVersion: mappingVersion)
         self.technicalDetail = TechnicalDetail()
     }
 
@@ -375,6 +425,13 @@ public struct EditRecipe: Codable, Equatable, Sendable {
     public var detail: TechnicalDetail {
         get { technicalDetail ?? TechnicalDetail() }
         set { technicalDetail = newValue }
+    }
+
+    public var hasSupportedVersions: Bool {
+        (1...6).contains(schemaVersion) && (rendererVersion ?? 1) == schemaVersion
+            && (schemaVersion < 5 ? color.underwaterMappingVersion == 1
+                : schemaVersion == 5 ? color.underwaterMappingVersion == 2
+                : [2, 3].contains(color.underwaterMappingVersion))
     }
 }
 

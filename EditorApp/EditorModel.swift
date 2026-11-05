@@ -161,9 +161,7 @@ final class EditorModel: ObservableObject {
         do {
             let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .millisecondsSince1970
             let file = try decoder.decode(ProjectFile.self, from: Data(contentsOf: url))
-            guard file.version == 1, file.items.allSatisfy({ (1...6).contains($0.current.schemaVersion) &&
-                ($0.current.rendererVersion ?? 1) == $0.current.schemaVersion &&
-                $0.current.color.underwaterMappingVersion == ($0.current.schemaVersion >= 5 ? 2 : 1) }) else {
+            guard file.version == 1, file.items.allSatisfy({ $0.current.hasSupportedVersions }) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             guard confirmTransition() else { return }
@@ -210,7 +208,7 @@ final class EditorModel: ObservableObject {
                 select(existing.current.id)
             } else {
                 let kind: MediaKind = ["mp4", "mov"].contains(url.pathExtension.lowercased()) ? .video : .photo
-                var recipe = EditRecipe(sourcePath: url.path, kind: kind)
+                var recipe = EditRecipe(sourcePath: url.path, kind: kind, mappingVersion: 3)
                 recipe.sourceFileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
                 if kind == .photo {
                     do { recipe.sourceColor = try MediaIO.photoSourceColorDescriptor(url: url) }
@@ -279,6 +277,15 @@ final class EditorModel: ObservableObject {
     func toggleCropEditing() { cropEditing.toggle(); refresh() }
 
     func beginGesture() { gestureStart = draft }
+    func setEasy(_ update: (inout EasySettings) -> Void) {
+        guard let current = draft, let snapshot = gestureStart ?? draft else { return }
+        let sameSource = snapshot.id == current.id && snapshot.sourcePath == current.sourcePath
+            && snapshot.videoTrim == current.videoTrim
+            && snapshot.sourceColor?.analysisInterpretation == current.sourceColor?.analysisInterpretation
+            && (snapshot.noiseAnalysis == nil || snapshot.noiseAnalysis?.identity == current.noiseAnalysis?.identity)
+        let observations = sameSource ? SourceObservations(recipe: snapshot) : nil
+        change { $0.color.setEasy(update, observations: observations) }
+    }
     func endGesture() {
         if gestureStart != nil { commit() }
         gestureStart = nil

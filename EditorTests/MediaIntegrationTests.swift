@@ -7,6 +7,90 @@ import AppKit
 import EditorCore
 
 final class MediaIntegrationTests: XCTestCase {
+    @MainActor func testAdaptiveWaterGestureFreezeAndProjectReopen() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ProjectStore(directory: folder.appendingPathComponent("legacy"))
+        let model = EditorModel(store: store)
+        model.importURLs([fixtures.appendingPathComponent("test_media/photos/P8110319.JPG")])
+        XCTAssertEqual(model.draft?.color.underwaterMappingVersion, 3)
+        model.beginGesture()
+        model.setEasy { $0.waterColor = 30 }
+        for _ in 0..<80 where model.draft?.noiseAnalysis == nil { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNotNil(model.draft?.noiseAnalysis?.scene)
+        model.setEasy { $0.waterColor = 60 }
+        XCTAssertEqual(model.draft?.color.waterColorContribution, WaterColorCalibration.evaluate(60, observations: nil))
+        model.endGesture()
+        let contribution = model.draft?.color.waterColorContribution
+        model.setEasy { $0.colorRecovery = 30 }
+        XCTAssertEqual(model.draft?.color.waterColorContribution, contribution)
+        model.change { $0.color.setEffective(.aquaHue, to: $0.color.effective[.aquaHue] + 5) }
+        model.beginGesture(); model.setEasy { $0.waterColor = 30 }; model.endGesture()
+        XCTAssertEqual(model.draft?.color.manualDelta[.aquaHue], 5)
+        let color = model.draft?.color
+        model.undo(); model.redo()
+        XCTAssertEqual(model.draft?.color, color)
+        let project = folder.appendingPathComponent("Adaptive.defractproject")
+        try model.saveProject(to: project)
+        let reopened = EditorModel(store: store)
+        reopened.openProject(project)
+        XCTAssertEqual(reopened.draft?.color, color)
+        XCTAssertFalse(reopened.canUndo)
+        reopened.beginGesture()
+        let other = EditRecipe(sourcePath: fixtures.appendingPathComponent("test_media/photos/P9010603.JPG").path,
+                               kind: .photo, mappingVersion: 3)
+        reopened.items.append(EditHistory(other))
+        reopened.select(other.id)
+        reopened.setEasy { $0.waterColor = 60 }
+        XCTAssertEqual(reopened.draft?.color.waterColorContribution, WaterColorCalibration.evaluate(60, observations: nil))
+        reopened.endGesture()
+    }
+
+    @MainActor func testAdaptiveWaterMain10PreviewExport() async throws {
+        let source = fixtures.appendingPathComponent("test_media/videos/GX011247.MP4")
+        let original = try checksum(source)
+        var recipe = EditRecipe(sourcePath: source.path, kind: .video, mappingVersion: 3)
+        recipe.videoTrim.startSeconds = 0.3; recipe.videoTrim.endSeconds = 1.2
+        recipe.sourceColor = try await MediaIO.sourceColorDescriptor(url: source, kind: .video)
+        let identity = try SourceNoiseAnalysis.identity(recipe: recipe, url: source)
+        recipe.noiseAnalysis = try await SourceNoiseAnalysis.analyze(url: source, recipe: recipe, identity: identity)
+        let observations = SourceObservations(recipe: recipe)
+        recipe.color.setEasy({ $0.waterColor = 60 }, observations: observations)
+        recipe.outputFrame = OutputFrame(width: 540, height: 960, mode: .fit)
+        recipe.videoCodec = .hevc
+        let item = try await MediaIO.videoItem(url: source, recipe: recipe)
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
+        generator.videoComposition = item.videoComposition; generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 256, height: 256)
+        let reference = try await generator.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image
+        _ = try await generator.image(at: CMTime(seconds: 0.8, preferredTimescale: 600))
+        let repeated = try await generator.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image
+        XCTAssertLessThan(meanRGBDifference(reference, repeated), 0.001)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: output) }
+        try await MediaIO.exportVideo(url: source, to: output, recipe: recipe)
+        let asset = AVURLAsset(url: output)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let formats = try await track.load(.formatDescriptions)
+        let format = try XCTUnwrap(formats.first)
+        let metadata = CMFormatDescriptionGetExtensions(format) as? [String: Any]
+        XCTAssertEqual(metadata?["BitsPerComponent"] as? Int, 10)
+        XCTAssertEqual(metadata?["CVImageBufferColorPrimaries"] as? String, "ITU_R_709_2")
+        let codes = try decodedTenBitLuma(asset, track: track)
+        XCTAssertGreaterThan(Set(codes.map { $0 & 3 }).count, 1)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertFalse(audio.isEmpty)
+        let decoded = AVAssetImageGenerator(asset: asset)
+        decoded.appliesPreferredTrackTransform = true; decoded.maximumSize = CGSize(width: 256, height: 256)
+        let frame = try await decoded.image(at: CMTime(seconds: 0.2, preferredTimescale: 600)).image
+        let difference = meanRGBDifference(reference, frame)
+        print("TASK04_MAIN10 mean_rgb_difference=\(difference)")
+        XCTAssertLessThan(difference, 0.05)
+        XCTAssertGreaterThan(frame.height, frame.width)
+        XCTAssertEqual(try checksum(source), original)
+    }
+
     func testTaggedAndUnknownSourceEvidence() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

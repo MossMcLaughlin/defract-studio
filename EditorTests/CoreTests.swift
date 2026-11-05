@@ -4,6 +4,92 @@ import AppKit
 import EditorCore
 
 final class CoreTests: XCTestCase {
+    func testAdaptiveWaterVersionNeutralityContinuityAndDeltas() throws {
+        var recipe = EditRecipe(sourcePath: "/test", kind: .photo, mappingVersion: 3)
+        var analysis = NoiseAnalysis(identity: NoiseAnalysisIdentity(recipe: recipe, fileSize: 1, modificationTime: 1),
+                                     chromaSigma: 0, luminanceSigma: 0, confidence: 1, validTiles: 12, frameCount: 1)
+        analysis.scene = scene { _, _ in (0.03, 0.12, 0.32) }
+        recipe.noiseAnalysis = analysis
+        let observations = SourceObservations(recipe: recipe)
+        XCTAssertTrue(WaterColorCalibration.evaluate(0, observations: observations).isNeutral)
+        XCTAssertTrue(WaterColorCalibration.evaluate(.nan, observations: observations).isNeutral)
+        XCTAssertEqual(WaterColorCalibration.evaluate(.greatestFiniteMagnitude, observations: observations),
+                       WaterColorCalibration.evaluate(100, observations: observations))
+        var previous = WaterColorCalibration.evaluate(-100, observations: observations)
+        for coordinate in -99...100 {
+            let vector = WaterColorCalibration.evaluate(Double(coordinate), observations: observations)
+            for parameter in Parameter.allCases {
+                XCTAssertTrue(vector[parameter].isFinite)
+                XCTAssertLessThan(abs(vector[parameter] - previous[parameter]), 1)
+            }
+            if coordinate < 0 { XCTAssertEqual(vector[.aquaHue], 0); XCTAssertEqual(vector[.greenHue], 0) }
+            previous = vector
+        }
+        recipe.color.setEffective(.aquaHue, to: 5)
+        recipe.color.setEasy({ $0.waterColor = 60 }, observations: observations)
+        XCTAssertEqual(recipe.color.manualDelta[.aquaHue], 5)
+        XCTAssertEqual(recipe.color.effective[.aquaHue], recipe.color.base[.aquaHue] + 5)
+        let water = recipe.color.waterColorContribution
+        recipe.color.setEasy { $0.colorRecovery = 40; $0.light = 20; $0.visibility = 30 }
+        XCTAssertEqual(recipe.color.waterColorContribution, water)
+        var others = recipe.color.easy; others.waterColor = 0
+        XCTAssertEqual(recipe.color.base, EasyMapping.evaluate(others, version: 2).adding(try XCTUnwrap(water)))
+        let restored = try JSONDecoder().decode(EditRecipe.self, from: JSONEncoder().encode(recipe))
+        XCTAssertEqual(restored.color, recipe.color)
+        XCTAssertTrue(restored.hasSupportedVersions)
+        recipe.color.resetEasy()
+        XCTAssertNil(recipe.color.waterColorContribution)
+        XCTAssertEqual(recipe.color.effective[.aquaHue], 5)
+        var softened = EditRecipe(sourcePath: "/blue", kind: .photo, mappingVersion: 3)
+        softened.color.setEasy { $0.waterColor = -100 }
+        let blueColor = try XCTUnwrap(CIColor(red: 0.02, green: 0.12, blue: 0.35, colorSpace: linearSpace))
+        let blueImage = CIImage(color: blueColor)
+            .cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+        let pixels = floatPixels(RenderPlan(recipe: softened).grade(blueImage))
+        XCTAssertGreaterThan(pixels[2], pixels[1])
+        XCTAssertGreaterThan(pixels[1], pixels[0])
+        recipe.schemaVersion = 5; recipe.rendererVersion = 5
+        XCTAssertFalse(recipe.hasSupportedVersions)
+    }
+
+    func testAdaptiveWaterProfilesAndHistoricalMappingIsolation() throws {
+        var recipe = EditRecipe(sourcePath: "/test", kind: .photo)
+        var last: AdjustmentVector?
+        for step in 0...100 {
+            let t = Float(step) / 100
+            var analysis = NoiseAnalysis(identity: NoiseAnalysisIdentity(recipe: recipe, fileSize: 1, modificationTime: 1),
+                                         chromaSigma: 0, luminanceSigma: 0, confidence: 1, validTiles: 12, frameCount: 1)
+            analysis.scene = scene { _, _ in (0.03, 0.12 + 0.18 * t, 0.32 - 0.25 * t) }
+            recipe.noiseAnalysis = analysis
+            let vector = WaterColorCalibration.evaluate(60, observations: SourceObservations(recipe: recipe))
+            if let last { XCTAssertLessThan(abs(vector[.aquaHue] - last[.aquaHue]), 1) }
+            last = vector
+            var easy = EasySettings(); easy.waterColor = 60
+            XCTAssertEqual(EasyMapping.evaluate(easy, version: 2, observations: SourceObservations(recipe: recipe)),
+                           EasyMapping.evaluate(easy, version: 2))
+        }
+        let original = recipe.color
+        var legacyJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+        legacyJSON.removeValue(forKey: "waterColorContribution")
+        let legacy = try JSONDecoder().decode(ColorState.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
+        XCTAssertEqual(legacy, original)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(recipe.noiseAnalysis)) as? [String: Any])
+        var sceneJSON = try XCTUnwrap(payload["scene"] as? [String: Any])
+        var waterJSON = try XCTUnwrap(sceneJSON["water"] as? [String: Any])
+        last = nil
+        for step in 0...100 {
+            waterJSON["confidence"] = Double(step) / 100
+            sceneJSON["water"] = waterJSON; payload["scene"] = sceneJSON
+            recipe.noiseAnalysis = try JSONDecoder().decode(NoiseAnalysis.self, from: JSONSerialization.data(withJSONObject: payload))
+            let vector = WaterColorCalibration.evaluate(60, observations: SourceObservations(recipe: recipe))
+            if let last { XCTAssertLessThan(abs(vector[.greenHue] - last[.greenHue]), 1) }
+            last = vector
+        }
+        recipe.sourcePath = "/other"
+        XCTAssertEqual(WaterColorCalibration.evaluate(60, observations: SourceObservations(recipe: recipe)),
+                       WaterColorCalibration.evaluate(60, observations: nil))
+    }
+
     private func scene(_ color: (Int, Int) -> (Float, Float, Float)) -> SceneAnalysis? {
         let width = 192, height = 128
         var pixels = [Float](repeating: 1, count: width * height * 4)

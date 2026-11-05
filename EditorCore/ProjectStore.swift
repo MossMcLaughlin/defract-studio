@@ -26,9 +26,7 @@ public struct ProjectStore {
             decoder.dateDecodingStrategy = .iso8601
             history = try decoder.decode(EditHistory.self, from: data)
         }
-        guard (1...6).contains(history.current.schemaVersion),
-              (history.current.rendererVersion ?? 1) == history.current.schemaVersion,
-              history.current.color.underwaterMappingVersion == (history.current.schemaVersion >= 5 ? 2 : 1) else {
+        guard history.current.hasSupportedVersions else {
             throw CocoaError(.fileReadCorruptFile)
         }
         return history

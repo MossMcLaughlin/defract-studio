@@ -4,6 +4,49 @@ Last updated: 2026-11-04. This is the current status record; earlier gate-by-gat
 
 ## Build and automated tests
 
+**Adaptive Easy TASK 04 (2026-11-04), baseline `8056ebd`:** new UI imports explicitly use Easy mapping **3** with renderer/schema **6**. Historical mappings 1/2 remain pinned, including existing v6 projects. Pure `WaterColorCalibration` evaluates compatible cached water proportions/confidence into existing H/S/L parameters; no camera/CSV label, new shader, source read or spatial operator is used. Positive shaping avoids global WB/Whites and restrains already-blue water; negative shaping only softens saturation/luminance, with no inverse hue rotation. Recovery/Light/Visibility are unchanged. `COLOR_ENGINE.md` records provisional expressions and `DEV_NOTES.md` explains the creation/compatibility boundary.
+
+Mapping 3 persists its evaluated Water contribution alongside the existing base/manual/effective values. Another Easy slider, metadata completion, playback, tab switching or reopen does not recalibrate Water. Drag observations freeze at gesture start; source/selection/trim/interpretation mismatch rejects old context. An initial drag before analysis finishes keeps the generic fallback; a subsequent intentional Water edit may use newly available compatible analysis. Original/source-specific observations and deltas are not transplanted between media. The core recipe initializer retains mapping-2 default for existing programmatic callers; opt-in callers pass `mappingVersion: 3`.
+
+**Comparisons actually generated and inspected:** all indexed files were present. Chosen photos: ray `F656B7D4…`, turtle `0FA3CBD4…`, divers `B663700C…`, shallow reef `9198140C…`, deep `P8110319`, flash macro `P8170533`, yellow-subject macro `P7260075`, above-water parrot `P9010603`; videos `GX011123`, `GX011176`, `GX011247`. Eight photo sets and three video frame sets compare mappings 2/3 at **−40, 0, +30, +60**, otherwise neutral with identical source analysis. Photo previews have a 640-pixel long edge; video frames use composition time 0.5 s. Native 512² center crops at +60 cover ray/deep/macro/yellow/parrot, plus an upper-left native water crop of P8110319. Sampled zero-coordinate comparisons were equal. All 11 source SHA-256 checks were unchanged.
+
+Local evidence is `/tmp/defract-task04-comparisons/`: `sheet-photo0…7.png`, `sheet-video0…2.png`, `sheet-crop0/4/5/6/7.png`, `sheet-gradient.png`. Sheets show mapping 2 on top and mapping 3 below; columns are −40/0/+30/+60. Native crop pairs show mapping 2 left/3 right. Reproduce by temporarily inserting the ignored `.handoff/current/TASK04_COMPARISONS.swift` method into `MediaIntegrationTests`, running its `testTask04ComparisonsAndCost` filter in Release, then removing it; run `swift .handoff/current/TASK04_CONTACT_SHEETS.swift` to label the PNGs. Probes and images are not committed. The task's focused handoff was initially stale TASK 03 and was replaced before implementation.
+
+Actual estimator confidence, not the CSV's environmental/camera labels:
+
+| Photo/video | Water confidence |
+|---|---:|
+| Ray F656B7D4 / turtle 0FA3CBD4 | .381 / 0 |
+| Divers B663700C / reef 9198140C | .061 / 0 |
+| Deep P8110319 | .263 |
+| Macro P8170533 / yellow P7260075 / parrot P9010603 | .00017 / 0 / 0 |
+| Green-tinted GX011123 / shallow GX011176 / Main10 GX011247 | .154 / .00020 / .444 |
+
+In inspected outputs, positive mapping 3 retains deep blue without the broader pink/purple cast of mapping 2; above-water face/coral colors change less, and negative settings remain blue while softening intensity. No obvious new halo or hue seam appeared in the inspected crops/gradients. Grain remains visible; no banding/denoising improvement or perfect foreground separation is claimed. Unknown/reef fallback and low-confidence green-video correction are intentionally subtle. The reported yellow scorpionfish still appears greenish; Water Color is not a subject-color reconstruction. These provisional responses **require owner aesthetic review**, especially strength at +30/+60 and genuine green-water intent. No app GUI/drag or long video shimmer evaluation was performed.
+
+Release measurements on the same M1/16 GiB, macOS 26.5.2/Xcode 26.6:
+
+| Workload | Mapping 2 | Mapping 3 |
+|---|---:|---:|
+| 900-pixel P8110319 preview updates, median/p95 ms | 6.88 / 7.58 | 4.28 / 4.74 |
+| ColorState evaluation, 10,000 changing coordinates, mean µs | 45.07 | 54.73 |
+| 1080×1920 GoPro render-only, median/p95 ms | 6.21 / 6.76 | 6.53 / 6.97 |
+
+Photo: 3 warmups/30 timed updates, Water 20…40 with current source profile, cached source; includes calibration, table-cache misses and synchronous CGImage readback. Video: one decoded frame outside timing, Water +60, 3 warmups/15 samples, shared CIContext, RGBA8 sRGB readback plus existing 10-bit-target dither; no decode/display/encode in timing. An earlier equivalent run measured photo **6.86/7.57 vs 4.27/4.40 ms**, video **6.11/6.68 vs 6.10/6.97 ms**, and evaluation **45.12 vs 56.38 µs**. New scalar evaluation adds about 10–11 µs per edit; render medians varied by ~0–0.32 ms. This small sample shows no material new workload; it is not a displayed-FPS guarantee or general renderer speedup. Mapping 3 requests a different grade (no Water WB/Whites and different protection demand), explaining why photo timing can improve without engine optimization. No analysis runs in the mapping or per-frame callbacks.
+
+Focused mapping/lifecycle/export/comparison run passed **5/5** after a test compilation correction for an optional CIColor initializer. Technical checks cover smooth signed/profile/confidence changes, negative-side blue retention, finite extremes, zero neutrality, historical mapping isolation, saved v3 contribution/deltas, independent other Easy contributions, reset, drag freeze, cross-selection rejection and undo/reopen. The new graded HEVC export decoded as 10-bit with multiple low-bit classes, retained Rec.709 primaries/audio/portrait geometry, and sampled preview/export difference **0.005546**; repeated preview requests differed below 0.001. Release build **succeeded**. After restoring the exact missing regression fixture, the final full suite passed **69 tests, 0 failures, 0 skips** in **77.7 s**. The first full run reported **62 passed, 7 failed, 0 skipped** across **69 tests** in the xcresult aggregate. All seven failures require the now-missing legacy fixture `test_media/photos/P7310233.JPG`; an existing brush-history test also restarted the runner after indexing an empty import. That first run was not green. All indexed TASK 04 references were present and the new focused tests passed. The exact 561,948-byte fixture was subsequently recovered from the existing initial-commit blob `0a3adf3:test_media/photos/P7310233.JPG` (SHA-256 `529da622f1bc5f1f54067765c60a47e08f998bbb6fbbec5b24a3b068ef63e0f6`), using exclusive file creation so no existing media could be overwritten. It remains ignored; no Git history was changed and no substitute image or skip was introduced. The subsequent full rerun passed, including all seven fixture-dependent cases. First-run log: `/tmp/defract-task04-full.log`; rerun: `/tmp/defract-task04-final-full.log`.
+
+The full-resolution Clarity+Dehaze stair-step defect remains open; this task uses Water-only comparisons and changes no spatial processing. Recommended TASK 05 order: a focused version-compatible spatial repair first, then only the approved remaining Easy calibrations with independent tests/visual review. Do not begin general rendering optimization as part of that work.
+
+```sh
+xcodebuild build -project EditorApp.xcodeproj -scheme EditorApp -configuration Release -destination 'platform=macOS' -derivedDataPath /tmp/defract-adaptive-task04 CODE_SIGNING_ALLOWED=NO
+xcodebuild test -project EditorApp.xcodeproj -scheme EditorApp -configuration Release -destination 'platform=macOS' -derivedDataPath /tmp/defract-adaptive-task04 CODE_SIGNING_ALLOWED=NO
+```
+
+### Prior TASK 03 record
+
+## Build and automated tests
+
 **Adaptive Easy TASK 03 (2026-11-04), baseline `c370a62`:** added separately versioned, optional scene observations from the existing source overview: continuous blue/aqua/green proportions with candidate coverage/support; red deficiency versus above-floor usable red and warm-pixel fractions; linear-light tonal percentiles and shadow/highlight risk. Existing noise/water estimates, mappings, kernels, masks, preview/export and UI are unchanged. Old compatible snapshots remain valid with unavailable scene data; new fields never trigger legacy reanalysis or artistic migration. No new source frames/readbacks or per-playback-frame analysis. Contract, confidence definitions and TASK 04 scope are in `DEV_NOTES.md`.
 
 Release before/after probes on the same M1/16 GiB / macOS 26.5.2 / Xcode 26.6 used P8110319 and GX011247, source/trim defaults, two direct analyses per source in separate fresh test processes. These recompute, not cache hits; OS caches/system load were uncontrolled.
