@@ -1,6 +1,6 @@
 import Foundation
 
-/// Preparatory source statistics in extended-linear-sRGB, never a grading prescription.
+/// Source statistics in extended-linear-sRGB, never a grading prescription.
 public struct SceneAnalysis: Codable, Equatable, Sendable {
     public struct Water: Codable, Equatable, Sendable {
         public let blue: Double
@@ -8,6 +8,8 @@ public struct SceneAnalysis: Codable, Equatable, Sendable {
         public let green: Double
         public let coverage: Double
         public let spatialConsistency: Double
+        public let boundarySupport: Double
+        public let hueConsistency: Double
         public let confidence: Double
     }
     public struct WarmChannel: Codable, Equatable, Sendable {
@@ -24,7 +26,7 @@ public struct SceneAnalysis: Codable, Equatable, Sendable {
         public let highlightRiskFraction: Double
         public let confidence: Double
     }
-    public var version = 1
+    public var version = 2
     public var domain = "extended-linear-sRGB"
     public let water: Water?
     public let warm: WarmChannel
@@ -47,8 +49,7 @@ public enum SceneEstimator {
     }
 
     /// At most 96×64 samples from the overview already read for noise/water analysis.
-    public static func frame(_ pixels: [Float], width: Int, height: Int,
-                             waterConfidence: Double) -> SceneAnalysis? {
+    public static func frame(_ pixels: [Float], width: Int, height: Int) -> SceneAnalysis? {
         guard width >= 16, height >= 16, pixels.count >= width * height * 4 else { return nil }
         let columns = min(96, width), rows = min(64, height)
         var histogram = [Int](repeating: 0, count: 1024)
@@ -56,6 +57,7 @@ public enum SceneEstimator {
         var count = 0, usableRed = 0, warm = 0, shadows = 0, highlights = 0
         var waterCount = 0, boundaryWater = 0, boundaryCount = 0
         var blue = 0.0, aqua = 0.0, green = 0.0, smoothTotal = 0.0, chromaTotal = 0.0
+        var hueTotal = 0.0, hueSquaredTotal = 0.0
         var cells = Set<Int>()
         func luma(_ x: Int, _ y: Int) -> Double {
             let i = (min(height - 1, max(0, y)) * width + min(width - 1, max(0, x))) * 4
@@ -93,6 +95,8 @@ public enum SceneEstimator {
                 let blueWeight = clamp((hue - 180) / 60)
                 let greenWeight = clamp((180 - hue) / 60)
                 blue += blueWeight; green += greenWeight; aqua += 1 - blueWeight - greenWeight
+                hueTotal += hue
+                hueSquaredTotal += hue * hue
                 waterCount += 1
                 if boundary { boundaryWater += 1 }
                 smoothTotal += 1 - variation / 0.12
@@ -115,12 +119,18 @@ public enum SceneEstimator {
         if waterCount >= 8 {
             let n = Double(waterCount), coverage = n / Double(count)
             let consistency = Double(cells.count) / 24 * smoothTotal / n
-            // Smooth green foreground is ambiguous even with good coverage: do not certify water semantically.
+            let boundary = Double(boundaryWater) / Double(max(1, boundaryCount))
+            let hueSpread = sqrt(max(0, hueSquaredTotal / n - pow(hueTotal / n, 2)))
+            let hueConsistency = 1 - clamp(hueSpread / 60)
+            // Brightness variation is not hue uncertainty. Independent spatial/hue evidence
+            // avoids the old RGB-median gate rejecting coherent water around a textured reef.
+            // Green foreground remains ambiguous even when locally smooth.
             let ambiguity = 1 - 0.8 * green / n
-            let confidence = min(0.8, clamp(waterConfidence) * clamp(coverage / 0.35) * consistency
-                * clamp(Double(boundaryWater) / Double(max(1, boundaryCount)) / 0.35) * ambiguity * chromaTotal / n)
+            let confidence = min(0.8, clamp(coverage / 0.35) * consistency
+                * clamp(boundary / 0.35) * hueConsistency * ambiguity * chromaTotal / n)
             water = SceneAnalysis.Water(blue: blue / n, aqua: aqua / n, green: green / n,
-                                        coverage: coverage, spatialConsistency: consistency, confidence: confidence)
+                coverage: coverage, spatialConsistency: consistency, boundarySupport: boundary,
+                hueConsistency: hueConsistency, confidence: confidence)
         }
         return SceneAnalysis(water: water, warm: warmObservation, tone: tone, sampleCount: count, frameCount: 1)
     }
@@ -148,6 +158,8 @@ public enum SceneEstimator {
                 let spread = median(waters.map { abs($0.blue - blue) + abs($0.green - green) + abs($0.aqua - aqua) }) / 2
                 water = SceneAnalysis.Water(blue: blue / total, aqua: aqua / total, green: green / total,
                     coverage: median(waters.map(\.coverage)), spatialConsistency: median(waters.map(\.spatialConsistency)),
+                    boundarySupport: median(waters.map(\.boundarySupport)),
+                    hueConsistency: median(waters.map(\.hueConsistency)),
                     confidence: median(waters.map(\.confidence)) * (1 - clamp(spread)) * Double(waters.count) / Double(frames.count))
             }
         }

@@ -7,6 +7,124 @@ import AppKit
 import EditorCore
 
 final class MediaIntegrationTests: XCTestCase {
+    func testSceneAnalysisUsesFramesInsideSelectedTrim() async throws {
+        let url = fixtures.appendingPathComponent("test_media/videos/GX011123.MP4")
+        var recipe = EditRecipe(sourcePath: url.path, kind: .video)
+        recipe.sourceColor = try await MediaIO.sourceColorDescriptor(url: url, kind: .video)
+        recipe.videoTrim.startSeconds = 0.2; recipe.videoTrim.endSeconds = 1.2
+        let identity = try SourceNoiseAnalysis.identity(recipe: recipe, url: url)
+        let analysis = try await SourceNoiseAnalysis.analyze(url: url, recipe: recipe, identity: identity)
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
+        var frames: [SceneAnalysis] = []
+        for fraction in [0.15, 0.5, 0.85] {
+            let requested = recipe.videoTrim.startSeconds + fraction
+            let frame = try await generator.image(at: CMTime(seconds: requested, preferredTimescale: 600))
+            XCTAssertGreaterThanOrEqual(frame.actualTime.seconds, 0.2)
+            XCTAssertLessThanOrEqual(frame.actualTime.seconds, 1.2)
+            XCTAssertLessThan(abs(frame.actualTime.seconds - requested), 0.04)
+            let image = CIImage(cgImage: frame.image)
+            let scale = min(1, 1024 / max(image.extent.width, image.extent.height))
+            let width = Int((image.extent.width * scale).rounded())
+            let height = Int((image.extent.height * scale).rounded())
+            var pixels = [Float](repeating: 0, count: width * height * 4)
+            pixels.withUnsafeMutableBytes {
+                MediaIO.v2Context.render(image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)),
+                    toBitmap: $0.baseAddress!, rowBytes: width * 16,
+                    bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                    format: .RGBAf, colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!)
+            }
+            frames.append(try XCTUnwrap(SceneEstimator.frame(pixels, width: width, height: height)))
+        }
+        XCTAssertEqual(analysis.frameCount, 3)
+        XCTAssertEqual(analysis.scene, SceneEstimator.summarize(frames, noise: analysis))
+    }
+
+    func testAdaptiveEasyEightBitVideoProfileAndExport() async throws {
+        let source = fixtures.appendingPathComponent("test_media/videos/GX011123.MP4")
+        let original = try checksum(source)
+        var recipe = EditRecipe(sourcePath: source.path, kind: .video)
+        recipe.videoTrim.startSeconds = 0.2; recipe.videoTrim.endSeconds = 1.2
+        recipe.sourceColor = try await MediaIO.sourceColorDescriptor(url: source, kind: .video)
+        XCTAssertEqual(recipe.sourceColor?.sourceBitDepth, 8)
+        let identity = try SourceNoiseAnalysis.identity(recipe: recipe, url: source)
+        recipe.noiseAnalysis = try await SourceNoiseAnalysis.analyze(url: source, recipe: recipe, identity: identity)
+        let observations = SourceObservations(recipe: recipe)
+        recipe.color.setEasy({ $0.waterColor = 70; $0.colorRecovery = 40; $0.light = 30; $0.visibility = 70 }, observations: observations)
+        recipe.outputFrame = OutputFrame(width: 540, height: 960, mode: .fit)
+        let profile = recipe.noiseAnalysis, color = recipe.color
+        let item = try await MediaIO.videoItem(url: source, recipe: recipe)
+        let preview = AVAssetImageGenerator(asset: AVURLAsset(url: source))
+        preview.appliesPreferredTrackTransform = true; preview.videoComposition = item.videoComposition
+        preview.maximumSize = CGSize(width: 256, height: 256)
+        preview.requestedTimeToleranceBefore = .zero; preview.requestedTimeToleranceAfter = .zero
+        let reference = try await preview.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image
+        _ = try await preview.image(at: CMTime(seconds: 0.8, preferredTimescale: 600))
+        let repeated = try await preview.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image
+        XCTAssertLessThan(meanRGBDifference(reference, repeated), 0.001)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: output) }
+        try await MediaIO.exportVideo(url: source, to: output, recipe: recipe)
+        let asset = AVURLAsset(url: output)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let formats = try await XCTUnwrap(tracks.first).load(.formatDescriptions)
+        XCTAssertEqual(CMFormatDescriptionGetMediaSubType(try XCTUnwrap(formats.first)), kCMVideoCodecType_H264)
+        let decoded = AVAssetImageGenerator(asset: asset)
+        decoded.appliesPreferredTrackTransform = true; decoded.maximumSize = CGSize(width: 256, height: 256)
+        decoded.requestedTimeToleranceBefore = .zero; decoded.requestedTimeToleranceAfter = .zero
+        let frame = try await decoded.image(at: CMTime(seconds: 0.3, preferredTimescale: 600)).image
+        let difference = meanRGBDifference(reference, frame)
+        print("TASK05_8BIT mean_rgb_difference=\(difference)")
+        XCTAssertLessThan(difference, 0.05)
+        XCTAssertGreaterThan(frame.height, frame.width)
+        XCTAssertEqual(recipe.noiseAnalysis, profile); XCTAssertEqual(recipe.color, color)
+        XCTAssertEqual(try checksum(source), original)
+    }
+
+    func testClarityDehazeFullResolutionExportHasNoRectangularDrop() async throws {
+        let source = fixtures.appendingPathComponent("test_media/photos/P8110319.JPG")
+        let original = try checksum(source)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var recipe = EditRecipe(sourcePath: source.path, kind: .photo)
+        recipe.sourceColor = try MediaIO.photoSourceColorDescriptor(url: source)
+        let identity = try SourceNoiseAnalysis.identity(recipe: recipe, url: source)
+        recipe.noiseAnalysis = try await SourceNoiseAnalysis.analyze(url: source, recipe: recipe, identity: identity)
+        // Explicit parameters preserve the failing workload independently of Easy calibration.
+        let parameters: [Parameter: Double] = [.saturation: 4, .vibrance: 6.4, .redSaturation: 5.6,
+            .orangeSaturation: 7.2, .yellowSaturation: 2.4, .redLuminance: -1.6,
+            .orangeLuminance: 1.6, .yellowLuminance: 1.6, .greenLuminance: 0.8,
+            .aquaLuminance: 0.8, .blueLuminance: -1.6, .shadows: 1.6,
+            .contrast: 4, .blacks: -3, .highlights: -2, .dehaze: 10]
+        for (parameter, value) in parameters { recipe.color.setEffective(parameter, to: value) }
+        for sharpening in [0.0, 40] {
+            recipe.detail.sharpening = sharpening
+            var decoded: [NSBitmapImageRep] = []
+            for clarity in [0.0, 8] {
+                recipe.color.setEffective(.clarity, to: clarity)
+                let output = folder.appendingPathComponent("s\(Int(sharpening))-c\(Int(clarity)).png")
+                try MediaIO.exportPhoto(url: source, to: output, recipe: recipe, format: .png)
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: output)))
+                XCTAssertEqual(bitmap.pixelsWide, 1536); XCTAssertEqual(bitmap.pixelsHigh, 2048)
+                decoded.append(bitmap)
+            }
+            var largestDrop = 0.0
+            for y in stride(from: 1800, to: 2048, by: 4) {
+                for x in stride(from: 0, to: 480, by: 4) {
+                    let plain = try XCTUnwrap(decoded[0].colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                    let combined = try XCTUnwrap(decoded[1].colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                    largestDrop = max(largestDrop, plain.blueComponent - combined.blueComponent)
+                }
+            }
+            // Clarity +8 permits ~1.2% linear gain change. The old rectangle drops ~0.08 encoded blue.
+            print("TASK05_ARTIFACT sharpening=\(sharpening) largest_encoded_blue_drop=\(largestDrop)")
+            XCTAssertLessThan(largestDrop, 0.02)
+        }
+        XCTAssertEqual(try checksum(source), original)
+    }
+
     @MainActor func testAdaptiveWaterGestureFreezeAndProjectReopen() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -15,10 +133,13 @@ final class MediaIntegrationTests: XCTestCase {
         model.importURLs([fixtures.appendingPathComponent("test_media/photos/P8110319.JPG")])
         XCTAssertEqual(model.draft?.color.underwaterMappingVersion, 3)
         model.beginGesture()
-        model.setEasy { $0.waterColor = 30 }
+        model.setEasy { $0.waterColor = 30; $0.colorRecovery = 30; $0.light = 30; $0.visibility = 30 }
         for _ in 0..<80 where model.draft?.noiseAnalysis == nil { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertNotNil(model.draft?.noiseAnalysis?.scene)
-        model.setEasy { $0.waterColor = 60 }
+        model.setEasy { $0.waterColor = 60; $0.colorRecovery = 60; $0.light = 60; $0.visibility = 60 }
+        var fallback = ColorState()
+        fallback.setEasy { $0.waterColor = 60; $0.colorRecovery = 60; $0.light = 60; $0.visibility = 60 }
+        XCTAssertEqual(model.draft?.color.base, fallback.base)
         XCTAssertEqual(model.draft?.color.waterColorContribution, WaterColorCalibration.evaluate(60, observations: nil))
         model.endGesture()
         let contribution = model.draft?.color.waterColorContribution
@@ -46,7 +167,7 @@ final class MediaIntegrationTests: XCTestCase {
         reopened.endGesture()
     }
 
-    @MainActor func testAdaptiveWaterMain10PreviewExport() async throws {
+    @MainActor func testAdaptiveEasyMain10PreviewExport() async throws {
         let source = fixtures.appendingPathComponent("test_media/videos/GX011247.MP4")
         let original = try checksum(source)
         var recipe = EditRecipe(sourcePath: source.path, kind: .video, mappingVersion: 3)
@@ -55,13 +176,14 @@ final class MediaIntegrationTests: XCTestCase {
         let identity = try SourceNoiseAnalysis.identity(recipe: recipe, url: source)
         recipe.noiseAnalysis = try await SourceNoiseAnalysis.analyze(url: source, recipe: recipe, identity: identity)
         let observations = SourceObservations(recipe: recipe)
-        recipe.color.setEasy({ $0.waterColor = 60 }, observations: observations)
+        recipe.color.setEasy({ $0.waterColor = 40; $0.colorRecovery = 40; $0.light = 30; $0.visibility = 40 }, observations: observations)
         recipe.outputFrame = OutputFrame(width: 540, height: 960, mode: .fit)
         recipe.videoCodec = .hevc
         let item = try await MediaIO.videoItem(url: source, recipe: recipe)
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
         generator.videoComposition = item.videoComposition; generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 256, height: 256)
+        generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
         let reference = try await generator.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image
         _ = try await generator.image(at: CMTime(seconds: 0.8, preferredTimescale: 600))
         let repeated = try await generator.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image
@@ -83,9 +205,10 @@ final class MediaIntegrationTests: XCTestCase {
         XCTAssertFalse(audio.isEmpty)
         let decoded = AVAssetImageGenerator(asset: asset)
         decoded.appliesPreferredTrackTransform = true; decoded.maximumSize = CGSize(width: 256, height: 256)
+        decoded.requestedTimeToleranceBefore = .zero; decoded.requestedTimeToleranceAfter = .zero
         let frame = try await decoded.image(at: CMTime(seconds: 0.2, preferredTimescale: 600)).image
         let difference = meanRGBDifference(reference, frame)
-        print("TASK04_MAIN10 mean_rgb_difference=\(difference)")
+        print("TASK05_MAIN10 mean_rgb_difference=\(difference)")
         XCTAssertLessThan(difference, 0.05)
         XCTAssertGreaterThan(frame.height, frame.width)
         XCTAssertEqual(try checksum(source), original)
@@ -418,7 +541,7 @@ final class MediaIntegrationTests: XCTestCase {
             XCTAssertGreaterThan(result.confidence, 0)
             XCTAssertTrue(result.chromaSigma.isFinite && result.luminanceSigma.isFinite)
             XCTAssertTrue((0...1).contains(result.confidence))
-            XCTAssertEqual(result.scene?.version, 1)
+            XCTAssertEqual(result.scene?.version, 2)
             XCTAssertEqual(result.scene?.frameCount, result.frameCount)
             print("TASK03_SCENE \(path) \(String(describing: result.scene))")
             if path.hasSuffix("P8110319.JPG") {

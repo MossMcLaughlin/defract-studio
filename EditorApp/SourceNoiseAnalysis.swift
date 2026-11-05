@@ -36,6 +36,9 @@ enum SourceNoiseAnalysis {
             guard end - start > 0.04 else { throw CocoaError(.fileReadCorruptFile) }
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
+            // Default tolerance can return a keyframe outside the selected trim.
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
             for fraction in [0.15, 0.5, 0.85] {
                 try Task.checkCancellation()
                 let second = start + (end - start) * fraction
@@ -75,7 +78,7 @@ enum SourceNoiseAnalysis {
         }
         let water = includeWater ? WaterEstimator.frame(pixels, width: width, height: height) : nil
         let scene = includeWater && includeScene
-            ? SceneEstimator.frame(pixels, width: width, height: height, waterConfidence: water?.confidence ?? 0) : nil
+            ? SceneEstimator.frame(pixels, width: width, height: height) : nil
         func sample(_ x: Int, _ y: Int) -> (Double, Double) {
             let offset = (min(height - 1, max(0, y)) * width + min(width - 1, max(0, x))) * 4
             let alpha = Double(pixels[offset + 3])

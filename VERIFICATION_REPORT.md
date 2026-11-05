@@ -1,47 +1,72 @@
 # Project verification and status
 
-Last updated: 2026-11-04. This is the current status record; earlier gate-by-gate details remain in Git history.
+Last updated 2026-11-05. Current TASK 05 results supersede earlier pre-release mapping and artifact notes below.
 
-## Build and automated tests
+## Adaptive Easy TASK 05
 
-**Adaptive Easy TASK 04 (2026-11-04), baseline `8056ebd`:** new UI imports explicitly use Easy mapping **3** with renderer/schema **6**. Historical mappings 1/2 remain pinned, including existing v6 projects. Pure `WaterColorCalibration` evaluates compatible cached water proportions/confidence into existing H/S/L parameters; no camera/CSV label, new shader, source read or spatial operator is used. Positive shaping avoids global WB/Whites and restrains already-blue water; negative shaping only softens saturation/luminance, with no inverse hue rotation. Recovery/Light/Visibility are unchanged. `COLOR_ENGINE.md` records provisional expressions and `DEV_NOTES.md` explains the creation/compatibility boundary.
+Baseline `7d1006e`. Completed artifact repair, confidence review and four-slider calibration. One current Easy mapping replaces historical tables under the approved pre-release policy. Evaluated contributions, Advanced deltas, gesture freezing, undo/reset, masks and reopen remain covered. Recreate pre-release test projects for review. No migration or deletion was performed.
 
-Mapping 3 persists its evaluated Water contribution alongside the existing base/manual/effective values. Another Easy slider, metadata completion, playback, tab switching or reopen does not recalibrate Water. Drag observations freeze at gesture start; source/selection/trim/interpretation mismatch rejects old context. An initial drag before analysis finishes keeps the generic fallback; a subsequent intentional Water edit may use newly available compatible analysis. Original/source-specific observations and deltas are not transplanted between media. The core recipe initializer retains mapping-2 default for existing programmatic callers; opt-in callers pass `mappingVersion: 3`.
+### Build and regression results
 
-**Comparisons actually generated and inspected:** all indexed files were present. Chosen photos: ray `F656B7D4…`, turtle `0FA3CBD4…`, divers `B663700C…`, shallow reef `9198140C…`, deep `P8110319`, flash macro `P8170533`, yellow-subject macro `P7260075`, above-water parrot `P9010603`; videos `GX011123`, `GX011176`, `GX011247`. Eight photo sets and three video frame sets compare mappings 2/3 at **−40, 0, +30, +60**, otherwise neutral with identical source analysis. Photo previews have a 640-pixel long edge; video frames use composition time 0.5 s. Native 512² center crops at +60 cover ray/deep/macro/yellow/parrot, plus an upper-left native water crop of P8110319. Sampled zero-coordinate comparisons were equal. All 11 source SHA-256 checks were unchanged.
+Release build succeeded. The final suite passed **75 tests, 0 failures, 0 skips** in **99.1 s**. Logs are `/tmp/defract-task05-build.log` and `/tmp/defract-task05-final-full.log`. Tests cover calibration neutrality/continuity/fallback, warm/red safeguards, mixed bounds, rendered hue/alpha, photo/video semantics, frozen contributions, trim-aligned sampling, persistence/undo and decoded exports.
 
-Local evidence is `/tmp/defract-task04-comparisons/`: `sheet-photo0…7.png`, `sheet-video0…2.png`, `sheet-crop0/4/5/6/7.png`, `sheet-gradient.png`. Sheets show mapping 2 on top and mapping 3 below; columns are −40/0/+30/+60. Native crop pairs show mapping 2 left/3 right. Reproduce by temporarily inserting the ignored `.handoff/current/TASK04_COMPARISONS.swift` method into `MediaIntegrationTests`, running its `testTask04ComparisonsAndCost` filter in Release, then removing it; run `swift .handoff/current/TASK04_CONTACT_SHEETS.swift` to label the PNGs. Probes and images are not committed. The task's focused handoff was initially stale TASK 03 and was replaced before implementation.
+The P8110319 reproduction exposed **194,164 non-finite guided-base pixels** with the negative log guide, versus zero with bounded color guidance. Clarity retains log detail, radius and gain limits. Native decoded crops show the stair-step removed. Largest sampled blue-channel drop against the Dehaze-only export fell **0.08914 → 0.003922**. The coefficient-independent native export regression passes with Sharpening 0/40. Stronger Clarity 40 / Dehaze 25 crops were also inspected.
 
-Actual estimator confidence, not the CSV's environmental/camera labels:
+Default decoding returned source 0.0 s for a requested 0.35 s sample inside a 0.2–1.2 s trim. Analysis now requests frame-accurate samples at the same three fractions. An independent decoding regression matches the scene aggregate. Frame/readback counts stay fixed.
 
-| Photo/video | Water confidence |
-|---|---:|
-| Ray F656B7D4 / turtle 0FA3CBD4 | .381 / 0 |
-| Divers B663700C / reef 9198140C | .061 / 0 |
-| Deep P8110319 | .263 |
-| Macro P8170533 / yellow P7260075 / parrot P9010603 | .00017 / 0 / 0 |
-| Green-tinted GX011123 / shallow GX011176 / Main10 GX011247 | .154 / .00020 / .444 |
+Decoded mixed-grade H.264 from 8-bit GX011123 and HEVC Main10 from GX011247 passed. Exact-time preview/export mean RGB differences were **0.00953 / 0.00307** respectively. Main10 decoded to 10-bit codes with multiple low-bit classes, retaining Rec.709, portrait geometry and audio. Repeated seeks remained below 0.001 difference. These are sampled codec/render comparisons.
 
-In inspected outputs, positive mapping 3 retains deep blue without the broader pink/purple cast of mapping 2; above-water face/coral colors change less, and negative settings remain blue while softening intensity. No obvious new halo or hue seam appeared in the inspected crops/gradients. Grain remains visible; no banding/denoising improvement or perfect foreground separation is claimed. Unknown/reef fallback and low-confidence green-video correction are intentionally subtle. The reported yellow scorpionfish still appears greenish; Water Color is not a subject-color reconstruction. These provisional responses **require owner aesthetic review**, especially strength at +30/+60 and genuine green-water intent. No app GUI/drag or long video shimmer evaluation was performed.
+Intermediate failures included corrected fixture/assertion errors and mismatched 8-bit frame times, initially 0.0875 difference. Exact requests resolved the comparison. Long evidence probes emitted IOSurface warnings, absent from the final suite. Temporary probes were removed from the test target.
 
-Release measurements on the same M1/16 GiB, macOS 26.5.2/Xcode 26.6:
+### Water evidence and calibration
 
-| Workload | Mapping 2 | Mapping 3 |
+RGB-median consistency suppressed valid hue evidence under varying brightness. Scene version 2 uses spatial/boundary/chroma support and hue consistency, retaining green ambiguity and the 0.8 cap. Analysis identity 3 invalidates earlier snapshots. Scores are heuristic and independent of CSV labels.
+
+| Reference | Old → current confidence | Current coverage / boundary / hue consistency | Interpretation |
+|---|---:|---:|---|
+| Ray F656B7D4 | .381 → .578 | .403 / .484 / .827 | Coherent partial blue/aqua background |
+| Turtle 0FA3CBD4 | 0 → .167 | .187 / .221 / .817 | Partial water above textured reef |
+| Divers B663700C | .061 → .608 | .854 / .869 / .965 | Brightness-varying open water |
+| Reef 9198140C | 0 → .052 | .137 / .141 / .918 | Small, interrupted background remains cautious |
+| Deep P8110319 | .263 → .680 | .573 / .590 / .950 | Coherent blue water |
+| Hazy P8180561 | 0 → .493 | .801 / .783 / .950 | Broad coherent veil, retained texture |
+| Flash P8170533 | .00017 → .003 | .057 / .057 / .532 | Foreground ambiguity remains low |
+| Parrot P9010603 | 0 → .004 | .080 / .078 / .354 | Mixed foreground colors, low coherence |
+| Octopus 90A70313 | .039 → .312 | .361 / .420 / .822 | Partial background, foreground still ambiguous |
+| Dark flash P8150501 | 0 → 0 | .017 / 0 / .786 | No border-supported water |
+| Green GX011123 | .154 → .179 | .427 / .510 / .600 | Mixed hue support, restrained correction |
+| Shallow GX011176 | .00020 → .002 | .040 / .043 / .796 | Very little open water, fallback retained |
+| Main10 GX011247 | .444 → .707 | .903 / .860 / .932 | Broad coherent blue/aqua water |
+
+Water uses partial evidence and asymmetric negative softening. Recovery protects missing red and already-warm foreground. Light adds stronger highlight-aware lift. Visibility emphasizes contrast/Clarity. Dehaze retains a separate veiling-color gate. Provisional coefficients and contracts are in `COLOR_ENGINE.md` and `DEV_NOTES.md`.
+
+### Visual evidence actually inspected
+
+All 17 sources were analyzed/compared with SHA-256 unchanged across each run. Their neutral PNGs are byte-identical. P7310233 was used as present, without replacement or modification.
+
+Evidence is `/tmp/defract-task05-comparisons/`, with a media manifest and labeled before-above/current-below sheets. Single sliders use +40/+70, combinations W40/R40/L30/V40 and W70/R70/L50/V70, negative W−60/L−40. Video pairs share a decoded source frame. Native PNGs, recipes and decoded videos are in `/tmp/defract-task05-before/` and `/tmp/defract-task05-after/`. Candidate overlays in `/tmp/defract-task05-confidence/` mark accepted samples red and texture rejections yellow. Reproduction probes remain ignored in `.handoff/current/`.
+
+Inspected sheets across all 17 sources, native artifact pairs, five native subject crops, water gradients and decoded video frames. Light/Visibility are stronger, flash/deep Recovery stays restrained, and negative Water retains blue. The yellow fish remains greenish. Grain persists and strong combinations can emphasize it. No obvious new rectangle, hue seam or pronounced halo appeared. GUI interaction and sustained shimmer remain untested.
+
+### Measured costs and remaining review
+
+Release on M1/16 GiB, macOS 26.5.2/Xcode 26.6. Repeated same-source probes use three warmups and 15–30 timed renders. Scalar evaluation uses 10,000 changing four-slider updates.
+
+| Workload | Initial baseline | Final observations |
 |---|---:|---:|
-| 900-pixel P8110319 preview updates, median/p95 ms | 6.88 / 7.58 | 4.28 / 4.74 |
-| ColorState evaluation, 10,000 changing coordinates, mean µs | 45.07 | 54.73 |
-| 1080×1920 GoPro render-only, median/p95 ms | 6.21 / 6.76 | 6.53 / 6.97 |
+| Scalar evaluation, mean µs | 69.36 | 37.35, earlier 32.83–34.99 |
+| Matched 900-pixel photo, median ms | 8.74 | 8.29–8.70 |
+| Matched 1800-pixel photo, median ms | 23.98 | 32.45–37.71 in later batches |
+| Matched 1080×1920 video render-only, median ms | 6.84 | 6.25–7.14 |
+| Mixed W40/R40/L30/V40 video render-only, median ms | 6.92 | 6.84–6.91 after exact sampling |
 
-Photo: 3 warmups/30 timed updates, Water 20…40 with current source profile, cached source; includes calibration, table-cache misses and synchronous CGImage readback. Video: one decoded frame outside timing, Water +60, 3 warmups/15 samples, shared CIContext, RGBA8 sRGB readback plus existing 10-bit-target dither; no decode/display/encode in timing. An earlier equivalent run measured photo **6.86/7.57 vs 4.27/4.40 ms**, video **6.11/6.68 vs 6.10/6.97 ms**, and evaluation **45.12 vs 56.38 µs**. New scalar evaluation adds about 10–11 µs per edit; render medians varied by ~0–0.32 ms. This small sample shows no material new workload; it is not a displayed-FPS guarantee or general renderer speedup. Mapping 3 requests a different grade (no Water WB/Whites and different protection demand), explaining why photo timing can improve without engine optimization. No analysis runs in the mapping or per-frame callbacks.
+The larger idle-preview timings remain worse/variable in later batches. A counterbalanced same-process guide comparison isolated the repair itself at **3.53 → 3.54 ms** for 900 pixels and **7.67 → 7.59 ms** for 1800 pixels, with p95 **5.72 → 5.67 / 10.02 → 10.55 ms**. This excludes the normal ImageIO-thumbnail/output-adapter path. The full 1800 preview variance is unresolved and needs end-to-end profiling in the dedicated performance phase. These measurements provide no displayed-FPS guarantee.
 
-Focused mapping/lifecycle/export/comparison run passed **5/5** after a test compilation correction for an optional CIColor initializer. Technical checks cover smooth signed/profile/confidence changes, negative-side blue retention, finite extremes, zero neutrality, historical mapping isolation, saved v3 contribution/deltas, independent other Easy contributions, reset, drag freeze, cross-selection rejection and undo/reopen. The new graded HEVC export decoded as 10-bit with multiple low-bit classes, retained Rec.709 primaries/audio/portrait geometry, and sampled preview/export difference **0.005546**; repeated preview requests differed below 0.001. Release build **succeeded**. After restoring the exact missing regression fixture, the final full suite passed **69 tests, 0 failures, 0 skips** in **77.7 s**. The first full run reported **62 passed, 7 failed, 0 skipped** across **69 tests** in the xcresult aggregate. All seven failures require the now-missing legacy fixture `test_media/photos/P7310233.JPG`; an existing brush-history test also restarted the runner after indexing an empty import. That first run was not green. All indexed TASK 04 references were present and the new focused tests passed. The exact 561,948-byte fixture was subsequently recovered from the existing initial-commit blob `0a3adf3:test_media/photos/P7310233.JPG` (SHA-256 `529da622f1bc5f1f54067765c60a47e08f998bbb6fbbec5b24a3b068ef63e0f6`), using exclusive file creation so no existing media could be overwritten. It remains ignored; no Git history was changed and no substitute image or skip was introduced. The subsequent full rerun passed, including all seven fixture-dependent cases. First-run log: `/tmp/defract-task04-full.log`; rerun: `/tmp/defract-task04-final-full.log`.
+A four-recipe alternating GoPro probe measured old calibrated grade/current grade/old grade with new Visibility/current grade with old Light at median **21.30 / 16.78 / 17.48 / 15.63 ms**, p95 **25.51 / 20.13 / 23.94 / 17.31 ms**, including readback. This uses a shared current source profile and isolates coefficient choices. Source/grade caching makes these costs differ from repeated single-frame probes. No general renderer speedup is claimed.
 
-The full-resolution Clarity+Dehaze stair-step defect remains open; this task uses Water-only comparisons and changes no spatial processing. Recommended TASK 05 order: a focused version-compatible spatial repair first, then only the approved remaining Easy calibrations with independent tests/visual review. Do not begin general rendering optimization as part of that work.
+The bounded 6,144-sample scene CPU probe measured **0.547 ms median / 0.555 p95**, versus a historical 0.398/0.416 ms run under different conditions. Final direct photo analysis measured **72/67 ms** first/repeat. Main10 analysis measured **1,324/1,206 ms** after exact-frame correction, versus **766/529 ms** immediately before it. Accurate GOP decoding is a deliberate cached asynchronous analysis cost. Slider motion and playback add no analysis work. Final 1-second 540×960 mixed exports took **8.00 s H.264 / 4.88 s Main10**. Different grades and sampling prevent an export-speedup claim.
 
-```sh
-xcodebuild build -project EditorApp.xcodeproj -scheme EditorApp -configuration Release -destination 'platform=macOS' -derivedDataPath /tmp/defract-adaptive-task04 CODE_SIGNING_ALLOWED=NO
-xcodebuild test -project EditorApp.xcodeproj -scheme EditorApp -configuration Release -destination 'platform=macOS' -derivedDataPath /tmp/defract-adaptive-task04 CODE_SIGNING_ALLOWED=NO
-```
+Owner aesthetic signoff remains required, particularly green-water intent, high endpoints and combined shadow/noise response. Sustained GUI dragging/playback, video shimmer, long-run memory and macOS 15 runtime checks remain open. TASK 06 should focus on current-project integration, per-control persistence/undo, source switching and trim/reanalysis races after owner review. Keep broad performance optimization separate, prioritizing exact-sample decode latency and full preview-path variance. TASK 05 stops here.
 
 ### Prior TASK 03 record
 

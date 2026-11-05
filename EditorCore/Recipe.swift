@@ -56,22 +56,35 @@ public struct ColorState: Codable, Equatable, Sendable {
     public private(set) var base = AdjustmentVector()
     public private(set) var manualDelta = AdjustmentVector()
     public private(set) var effective = AdjustmentVector()
-    public var underwaterMappingVersion = 1
+    public var underwaterMappingVersion = 3
     public private(set) var waterColorContribution: AdjustmentVector?
+    public private(set) var recoveryContribution: AdjustmentVector?
+    public private(set) var lightContribution: AdjustmentVector?
+    public private(set) var visibilityContribution: AdjustmentVector?
 
-    public init(mappingVersion: Int = 1) { underwaterMappingVersion = mappingVersion }
+    public init(mappingVersion: Int = 3) { underwaterMappingVersion = mappingVersion }
 
     public mutating func setEasy(_ update: (inout EasySettings) -> Void, observations: SourceObservations? = nil) {
-        let previousWater = easy.waterColor
+        // Preserve untouched contributions when a newer analysis snapshot becomes available.
+        let previous = easy
         update(&easy)
-        if underwaterMappingVersion == 3 {
-            if waterColorContribution == nil || easy.waterColor != previousWater {
-                waterColorContribution = WaterColorCalibration.evaluate(easy.waterColor, observations: observations)
-            }
-            var other = easy
-            other.waterColor = 0
-            base = EasyMapping.evaluate(other, version: 2).adding(waterColorContribution ?? AdjustmentVector())
-        } else { base = EasyMapping.evaluate(easy, version: underwaterMappingVersion) }
+        underwaterMappingVersion = 3
+        if waterColorContribution == nil || easy.waterColor != previous.waterColor {
+            waterColorContribution = WaterColorCalibration.evaluate(easy.waterColor, observations: observations)
+        }
+        if recoveryContribution == nil || easy.colorRecovery != previous.colorRecovery {
+            recoveryContribution = EasyMapping.recovery(easy.colorRecovery, observations: observations)
+        }
+        if lightContribution == nil || easy.light != previous.light {
+            lightContribution = EasyMapping.light(easy.light, observations: observations)
+        }
+        if visibilityContribution == nil || easy.visibility != previous.visibility {
+            visibilityContribution = EasyMapping.visibility(easy.visibility, observations: observations)
+        }
+        base = (waterColorContribution ?? AdjustmentVector())
+            .adding(recoveryContribution ?? AdjustmentVector())
+            .adding(lightContribution ?? AdjustmentVector())
+            .adding(visibilityContribution ?? AdjustmentVector())
         effective = base.adding(manualDelta, clamp: true)
     }
 
@@ -95,15 +108,17 @@ public struct ColorState: Codable, Equatable, Sendable {
         base = AdjustmentVector()
         effective = base.adding(manualDelta, clamp: true)
         waterColorContribution = nil
+        recoveryContribution = nil
+        lightContribution = nil
+        visibilityContribution = nil
     }
 }
 
-/// Mapping 3 uses only ordinary mixer parameters. No media IO or per-frame evaluation.
+/// Current Easy calibration uses ordinary engine parameters, outside frame rendering.
 public enum WaterColorCalibration {
     public static func evaluate(_ coordinate: Double, observations: SourceObservations?) -> AdjustmentVector {
         guard coordinate.isFinite, coordinate != 0 else { return AdjustmentVector() }
-        let u = min(1, abs(coordinate) / 100)
-        let amount = u * u * (3 - 2 * u)
+        let amount = EasyMapping.amount(coordinate)
         var steering = 0.0, blue = 0.0, aqua = 0.0, green = 0.0
         if observations?.source?.dynamicRange != .hlg, observations?.source?.dynamicRange != .pq,
            let water = observations?.scene?.water,
@@ -111,84 +126,119 @@ public enum WaterColorCalibration {
             let total = water.blue + water.aqua + water.green
             if total > 0 {
                 blue = water.blue / total; aqua = water.aqua / total; green = water.green / total
-                let confidence = water.confidence
-                steering = confidence * confidence * (3 - 2 * confidence)
+                steering = water.confidence
             }
         }
         var result = AdjustmentVector()
         if coordinate > 0 {
-            // Full-scale generic shaping is mild; trusted aqua/green steers hue more than blue.
-            result[.greenHue] = amount * 30 * steering * (green + 0.4 * aqua)
-            result[.aquaHue] = amount * (16 + 24 * steering * (aqua + 0.6 * green) - 8 * steering * blue)
-            result[.greenSaturation] = -amount * 8 * steering * green
-            result[.aquaSaturation] = -amount * (3 + 5 * steering * aqua)
-            result[.blueSaturation] = amount * (-2 + 4 * steering * blue)
-            result[.aquaLuminance] = amount * (2 + 4 * steering * aqua)
-            result[.blueLuminance] = amount
+            // Partial water evidence is useful without certifying the entire scene as water.
+            result[.greenHue] = amount * 70 * steering * (green + 0.75 * aqua)
+            result[.aquaHue] = amount * (24 + 42 * steering * (aqua + 0.6 * green) - 18 * steering * blue)
+            result[.greenSaturation] = -amount * 10 * steering * green
+            result[.aquaSaturation] = -amount * (3 + 7 * steering * aqua)
+            result[.blueSaturation] = amount * 7 * steering * blue
+            result[.aquaLuminance] = amount * (3 + 6 * steering * aqua)
+            result[.blueLuminance] = 2 * amount
         } else {
             // Softening has no hue rotation: negative Water Color cannot reverse blue into green.
-            result[.aquaSaturation] = -amount * (8 + 4 * steering * aqua)
-            result[.blueSaturation] = -amount * (10 + 4 * steering * blue)
-            result[.aquaLuminance] = 2 * amount
-            result[.blueLuminance] = 3 * amount
+            result[.aquaSaturation] = -amount * (18 + 6 * steering * aqua)
+            result[.blueSaturation] = -amount * (24 + 4 * steering * blue)
+            result[.aquaLuminance] = 3 * amount
+            result[.blueLuminance] = 5 * amount
         }
         return result
     }
 }
 
 public enum EasyMapping {
-    private typealias Knot = (Double, [Parameter: Double])
-
-    private static let water: [Knot] = [
-        (-100, [.aquaHue: 12, .aquaSaturation: -10, .blueSaturation: 5, .blueLuminance: -5]),
-        (-50, [.aquaHue: 6, .aquaSaturation: -5, .blueSaturation: 2, .blueLuminance: -2]),
-        (0, [:]),
-        (50, [.temperature: 7, .tint: 7, .greenHue: 25, .aquaHue: 15, .greenSaturation: -10, .aquaSaturation: 2, .blueSaturation: 4, .blueLuminance: 1, .whites: 2]),
-        (100, [.temperature: 14, .tint: 14, .greenHue: 50, .aquaHue: 30, .greenSaturation: -22, .aquaSaturation: 4, .blueSaturation: 8, .blueLuminance: 2, .whites: 4])
-    ]
-    private static let recovery: [Knot] = [
-        (0, [:]),
-        (50, [.saturation: 5, .vibrance: 8, .redSaturation: 7, .orangeSaturation: 9, .yellowSaturation: 3, .redLuminance: -2, .orangeLuminance: 2, .yellowLuminance: 2, .greenLuminance: 1, .aquaLuminance: 1, .blueLuminance: -2, .shadows: 2]),
-        (100, [.saturation: 10, .vibrance: 16, .redSaturation: 14, .orangeSaturation: 18, .yellowSaturation: 6, .redLuminance: -4, .orangeLuminance: 4, .yellowLuminance: 4, .greenLuminance: 2, .aquaLuminance: 2, .blueLuminance: -4, .shadows: 4])
-    ]
-    private static let light: [Knot] = [
-        (-100, [.exposure: -0.8, .contrast: 5, .highlights: -8, .shadows: -20, .blacks: -10]),
-        (-50, [.exposure: -0.35, .contrast: 2, .highlights: -4, .shadows: -8, .blacks: -4]),
-        (0, [:]),
-        (50, [.exposure: 0.35, .contrast: 2, .highlights: -5, .shadows: 9, .whites: 1]),
-        (100, [.exposure: 0.8, .contrast: 4, .highlights: -12, .shadows: 18, .whites: 2])
-    ]
-    private static let visibilityV1: [Knot] = [
-        (0, [:]), (50, [.contrast: 6, .blacks: -4, .highlights: -2]),
-        (100, [.contrast: 12, .blacks: -8, .highlights: -4])
-    ]
-    private static let visibilityV2: [Knot] = [
-        (0, [:]), (50, [.contrast: 4, .blacks: -3, .highlights: -2, .clarity: 8, .dehaze: 10]),
-        (100, [.contrast: 8, .blacks: -5, .highlights: -4, .clarity: 16, .dehaze: 20])
-    ]
-
-    private static func interpolate(_ value: Double, knots: [Knot]) -> AdjustmentVector {
-        let bounded = min(knots.last!.0, max(knots.first!.0, value))
-        let upper = knots.firstIndex { $0.0 >= bounded } ?? knots.count - 1
-        let lower = max(0, upper - 1)
-        let span = knots[upper].0 - knots[lower].0
-        let fraction = span == 0 ? 0 : (bounded - knots[lower].0) / span
-        var vector = AdjustmentVector()
-        for parameter in Parameter.allCases {
-            let a = knots[lower].1[parameter] ?? 0
-            let b = knots[upper].1[parameter] ?? 0
-            vector[parameter] = a + (b - a) * fraction
-        }
-        return vector
+    fileprivate static func unit(_ value: Double) -> Double {
+        value.isFinite ? min(1, max(0, value)) : 0
     }
 
-    public static func evaluate(_ easy: EasySettings, version: Int = 1, observations: SourceObservations? = nil) -> AdjustmentVector {
-        let waterValue = version == 3 ? WaterColorCalibration.evaluate(easy.waterColor, observations: observations)
-            : interpolate(easy.waterColor, knots: water)
-        return waterValue
-            .adding(interpolate(easy.colorRecovery, knots: recovery))
-            .adding(interpolate(easy.light, knots: light))
-            .adding(interpolate(easy.visibility, knots: version >= 2 ? visibilityV2 : visibilityV1))
+    /// A useful initial slope and a softer upper range, continuous through neutral.
+    fileprivate static func amount(_ coordinate: Double) -> Double {
+        let u = unit(abs(coordinate) / 100)
+        return u * (1.6 - 0.6 * u)
+    }
+
+    private static func scene(_ observations: SourceObservations?) -> SceneAnalysis? {
+        guard observations?.source?.dynamicRange != .hlg,
+              observations?.source?.dynamicRange != .pq else { return nil }
+        return observations?.scene
+    }
+
+    private static func noiseRisk(_ observations: SourceObservations?) -> Double {
+        guard let noise = observations?.analysis, noise.confidence > 0 else { return 0.25 }
+        return unit((max(noise.chromaSigma, noise.luminanceSigma) - 0.002) / 0.013) * unit(noise.confidence)
+    }
+
+    static func recovery(_ coordinate: Double, observations: SourceObservations?) -> AdjustmentVector {
+        guard coordinate.isFinite, coordinate > 0 else { return AdjustmentVector() }
+        let strength = amount(coordinate)
+        var support = 0.25, warmth = 0.0
+        if let warm = scene(observations)?.warm {
+            warmth = unit(warm.warmPixelFraction / 0.25)
+            support = unit(warm.confidence) * unit(warm.usableRedFraction / 0.4)
+                * unit(warm.redDeficiency) * (1 - 0.8 * warmth)
+        }
+        var result = AdjustmentVector()
+        result[.temperature] = strength * 8 * support
+        result[.tint] = strength * 3 * support
+        result[.saturation] = strength * 4 * support
+        result[.vibrance] = strength * (6 + 20 * support) * (1 - 0.7 * warmth)
+        result[.redSaturation] = strength * 28 * support
+        result[.orangeSaturation] = strength * 32 * support
+        result[.yellowSaturation] = strength * 8 * support
+        result[.redLuminance] = strength * 3 * support
+        result[.orangeLuminance] = strength * 4 * support
+        return result
+    }
+
+    static func light(_ coordinate: Double, observations: SourceObservations?) -> AdjustmentVector {
+        guard coordinate.isFinite, coordinate != 0 else { return AdjustmentVector() }
+        let strength = amount(coordinate)
+        var result = AdjustmentVector()
+        if coordinate > 0 {
+            let tone = scene(observations)?.tone
+            let confidence = unit(tone?.confidence ?? 0)
+            let darkness = confidence * (1 - sqrt(unit((tone?.p50 ?? 0.12) / 0.12)))
+            let highlights = confidence * unit(tone?.highlightRiskFraction ?? 0)
+            let bright = confidence * unit(((tone?.p95 ?? 0.3) - 0.3) / 0.5)
+            result[.exposure] = strength * (1.1 - 0.35 * bright) * (1 - 0.25 * darkness) * (1 - 0.35 * highlights)
+            result[.shadows] = strength * 24 * (1 - 0.5 * darkness) * (1 - 0.65 * noiseRisk(observations))
+            result[.highlights] = -strength * (18 + 20 * bright + 12 * highlights)
+            result[.contrast] = strength * 3
+        } else {
+            result[.exposure] = -strength * 1.4
+            result[.shadows] = -strength * 12
+            result[.highlights] = -strength * 6
+            result[.blacks] = -strength * 5
+        }
+        return result
+    }
+
+    static func visibility(_ coordinate: Double, observations: SourceObservations?) -> AdjustmentVector {
+        guard coordinate.isFinite, coordinate > 0 else { return AdjustmentVector() }
+        let strength = amount(coordinate)
+        let profile = scene(observations)
+        let water = unit(profile?.water?.confidence ?? 0)
+        let spread = unit((profile?.tone.p95 ?? 0.6) - (profile?.tone.p05 ?? 0))
+        let lowContrast = unit((0.55 - spread) / 0.45) * unit(profile?.tone.confidence ?? 0)
+        let risk = noiseRisk(observations)
+        var result = AdjustmentVector()
+        result[.contrast] = strength * (14 - 4 * water * lowContrast)
+        result[.blacks] = -strength * (5 - 2 * risk)
+        result[.highlights] = -strength * 4
+        result[.clarity] = strength * 28 * (1 - 0.55 * risk)
+        result[.dehaze] = strength * 20 * water * (0.35 + 0.65 * lowContrast) * (1 - 0.65 * risk)
+        return result
+    }
+
+    public static func evaluate(_ easy: EasySettings, observations: SourceObservations? = nil) -> AdjustmentVector {
+        WaterColorCalibration.evaluate(easy.waterColor, observations: observations)
+            .adding(recovery(easy.colorRecovery, observations: observations))
+            .adding(light(easy.light, observations: observations))
+            .adding(visibility(easy.visibility, observations: observations))
     }
 }
 
@@ -302,7 +352,7 @@ public struct NoiseAnalysisIdentity: Codable, Equatable, Sendable {
     public var trim: VideoTrim?
 
     public init(recipe: EditRecipe, fileSize: Int64, modificationTime: TimeInterval) {
-        version = (recipe.rendererVersion ?? 1) >= 5 ? 2 : 1
+        version = (recipe.rendererVersion ?? 1) >= 5 ? 3 : 1
         sourcePath = recipe.sourcePath
         self.fileSize = fileSize
         self.modificationTime = modificationTime
@@ -311,7 +361,7 @@ public struct NoiseAnalysisIdentity: Codable, Equatable, Sendable {
     }
 
     public func matches(_ recipe: EditRecipe) -> Bool {
-        version == ((recipe.rendererVersion ?? 1) >= 5 ? 2 : 1) && sourcePath == recipe.sourcePath
+        version == ((recipe.rendererVersion ?? 1) >= 5 ? 3 : 1) && sourcePath == recipe.sourcePath
             && sourceColor?.analysisInterpretation == recipe.sourceColor?.analysisInterpretation
             && trim == (recipe.kind == .video ? recipe.videoTrim : nil)
     }
@@ -370,7 +420,7 @@ public struct SourceObservations: Sendable {
     public let analysis: NoiseAnalysis?
     public let trim: VideoTrim?
     public var scene: SceneAnalysis? {
-        guard let scene = analysis?.scene, scene.version == 1, scene.domain == "extended-linear-sRGB" else { return nil }
+        guard let scene = analysis?.scene, scene.version == 2, scene.domain == "extended-linear-sRGB" else { return nil }
         return scene
     }
 
@@ -401,7 +451,7 @@ public struct EditRecipe: Codable, Equatable, Sendable {
     public var lastExportedAt: Date?
     public var lastModified = Date()
 
-    public init(sourcePath: String, kind: MediaKind, mappingVersion: Int = 2) {
+    public init(sourcePath: String, kind: MediaKind, mappingVersion: Int = 3) {
         self.sourcePath = sourcePath
         self.kind = kind
         self.schemaVersion = 6
@@ -429,9 +479,7 @@ public struct EditRecipe: Codable, Equatable, Sendable {
 
     public var hasSupportedVersions: Bool {
         (1...6).contains(schemaVersion) && (rendererVersion ?? 1) == schemaVersion
-            && (schemaVersion < 5 ? color.underwaterMappingVersion == 1
-                : schemaVersion == 5 ? color.underwaterMappingVersion == 2
-                : [2, 3].contains(color.underwaterMappingVersion))
+            && (1...3).contains(color.underwaterMappingVersion)
     }
 }
 

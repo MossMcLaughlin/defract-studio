@@ -124,7 +124,7 @@ private enum VisibilityRendererV5 {
         return result
     }
 
-    static func clarity(_ source: CIImage, amount: Double, noise: NoiseAnalysis?) -> CIImage {
+    static func clarity(_ source: CIImage, amount: Double, noise: NoiseAnalysis?, guideIsBounded: Bool) -> CIImage {
         guard amount != 0 else { return source }
         guard let logImage = logKernel.apply(extent: source.extent, roiCallback: { _, rect in rect },
                                               arguments: [source]) else {
@@ -132,8 +132,15 @@ private enum VisibilityRendererV5 {
         }
         let radius = max(3, min(24, min(source.extent.width, source.extent.height) / 2048 * 12))
         let reduced = logImage.transformed(by: CGAffineTransform(scaleX: 0.25, y: 0.25))
+        // Guided upsampling becomes numerically unstable with a negative log guide.
+        // Guide with the graded color image, retaining log luminance as the detail signal.
+        // The creative kernel already guarantees SDR bounds. Clamp only an ungraded guide.
+        let guide = guideIsBounded ? source : source.applyingFilter("CIColorClamp", parameters: [
+            "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)
+        ])
         let base = reduced.applyingFilter("CIGuidedFilter", parameters: [
-            "inputGuideImage": logImage, "inputRadius": radius, "inputEpsilon": 0.02
+            "inputGuideImage": guide, "inputRadius": radius, "inputEpsilon": 0.02
         ]).cropped(to: source.extent)
         guard let result = clarityKernel.apply(extent: source.extent, roiCallback: { _, rect in rect },
                                    arguments: [source, logImage, base, Float(amount / 100),
@@ -155,13 +162,15 @@ public extension CoreRenderer {
         creative[.clarity] = 0
         creative[.dehaze] = 0
         current = ColorRendererV3.render(current, adjustment: creative)
-        current = VisibilityRendererV5.clarity(current, amount: color.effective[.clarity], noise: analysis)
+        current = VisibilityRendererV5.clarity(current, amount: color.effective[.clarity], noise: analysis,
+                                                guideIsBounded: !creative.isNeutral)
         for mask in masks where mask.enabled && !mask.adjustment.isNeutral {
             var localCreative = mask.adjustment
             localCreative[.clarity] = 0
             localCreative[.dehaze] = 0
             var local = ColorRendererV3.render(current, adjustment: localCreative)
-            local = VisibilityRendererV5.clarity(local, amount: mask.adjustment[.clarity], noise: analysis)
+            local = VisibilityRendererV5.clarity(local, amount: mask.adjustment[.clarity], noise: analysis,
+                                                  guideIsBounded: !localCreative.isNeutral)
             let alpha = MaskRenderer.alphaImage(for: mask, extent: source.extent)
             current = local.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: current, "inputMaskImage": alpha

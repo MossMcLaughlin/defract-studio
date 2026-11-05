@@ -2,7 +2,7 @@
 
 ## Core rule
 
-New UI imports store schema/renderer version 6, Easy mapping 3 and source-color evidence. Existing mapping-1/2 recipes keep their prior appearance. Saved renderers 1–5 retain their original appearance and Easy mapping; they are never migrated automatically. Renderers 2–6 use an extended-linear-sRGB RGBAh Core Image working context. Renderer 5 retains renderer 3's color math and renderer 4's source protection, adding spatial Visibility effects. Renderer 6 adds an output stage after framing and an explicit SDR delivery conversion. HDR/Log normalization remains unsupported.
+New imports store schema/renderer version 6, current Easy mapping marker 3 and source-color evidence. TASK 05 explicitly adopts one evolving pre-release Easy mapping. Historical Easy lookup branches are removed. Existing serialized base/effective values can still load, but the next Easy edit uses current calibration and old appearance is not guaranteed. Recreate pre-release test projects for comparison. No migration or project deletion is performed. Renderer 1–6 dispatch remains, with the shared v5/v6 Clarity defect corrected in place. Renderers 2–6 use an extended-linear-sRGB RGBAh Core Image working context. Renderer 5 retains renderer 3's color math and renderer 4's source protection, adding spatial Visibility effects. Renderer 6 adds an output stage after framing and an explicit SDR delivery conversion. HDR/Log normalization remains unsupported.
 
 Renderer 3 applies native `CITemperatureAndTint` in the linear working context, with the target-neutral direction inverted so positive Temperature warms and positive Tint moves magenta. The zero vector bypasses the filter. Exposure multiplies straight linear RGB by `2^EV` without intermediate clipping. A 4096-sample log-luminance tone curve uses an 18% gray pivot and Gaussian light-control lobes; pool-adjacent-violators projection enforces at least 0.05 log-space slope under opposing extreme settings. Its luminance gain is smoothly limited to 0.125...8.
 
@@ -10,7 +10,7 @@ The mixer selects eight overlapping hue bands from a bounded encoded-sRGB proxy,
 
 Renderer 4 samples an upright, ungraded source with a bounded 1024-pixel overview and up to twelve native-size 128×128 tiles per frame. Video uses three fixed positions within the selected trim. A 2×2 Haar/MAD proxy in signed encoded-sRGB opponent channels estimates chroma and luminance noise; too few usable tiles yields zero Auto confidence. The compact result is tied to file size, modification time, interpretation, trim, and analysis version. Auto demand uses this evidence and the final effective grade, including enabled local masks. At zero demand the protection stage returns the source image without launching its Metal kernel. Otherwise one 5×5 joint bilateral pass applies a combined source-aligned field, with separate Color Noise and Luminance Noise strengths. The provisional Auto evidence ramp is 0.002–0.015; manual Detail controls range 0–100, and Auto off leaves manual values authoritative. These are engineering estimates, not camera calibrations.
 
-Renderer 5 extends the same source analysis snapshot with a bounded overview estimate of smooth blue/green water, rejecting clipped, dark, textured, and low-chroma candidates. The robust median water color and confidence are fixed across three sampled video frames and tied to source interpretation and trim through analysis identity version 2. Dehaze runs before creative color math: a small blurred transmission proxy applies a confidence-gated, scalar, bounded veiling-light correction (`t ≥ 0.60`), with weaker treatment in smooth water and bright/dark regions. Clarity runs after global creative math: a quarter-resolution log-luminance input and full-resolution guide drive Core Image's guided filter; a Metal kernel applies bounded signed detail gain, with noise-floor and tonal gates. Both effects bypass spatial work at zero. Local Clarity is available in masks; Dehaze is Global only because its water estimate is scene-wide. All constants are provisional visual estimates, not calibrated restoration or recovered scene depth.
+Renderer 5 extends the same source analysis snapshot with a bounded overview estimate of smooth blue/green water, rejecting clipped, dark, textured, and low-chroma candidates. The robust median water color and confidence are fixed across three sampled video frames and tied to source interpretation and trim through analysis identity version 3. Dehaze runs before creative color math: a small blurred transmission proxy applies a confidence-gated, scalar, bounded veiling-light correction (`t ≥ 0.60`), with weaker treatment in smooth water and bright/dark regions. Clarity runs after global creative math: a quarter-resolution log-luminance input and full-resolution bounded graded-color guide drive Core Image's guided filter; a Metal kernel applies bounded signed detail gain, with noise-floor and tonal gates. Both effects bypass spatial work at zero. Local Clarity is available in masks; Dehaze is Global only because its water estimate is scene-wide. All constants are provisional visual estimates, not calibrated restoration or recovered scene depth.
 
 Renderer 6 leaves that creative pipeline unchanged. After final crop, rotation and resize, an optional 0–100 Sharpening control applies a 0.85-output-pixel Gaussian luminance unsharp response, with a 0.0015 + 2.5×measured-luma-noise threshold, highlight/edge gates and at most 0.018 linear-luminance overshoot. Alpha edges are bypassed. Preview uses its selected output size; fit-to-window can hide detail visible in an export. The default zero amount is an exact bypass. Existing v4/v5 Detail JSON decodes missing Sharpening as zero, and older renderers ignore it.
 
@@ -18,31 +18,35 @@ V6 photo output converts through the shared float CIContext to tagged 8-bit sRGB
 
 There is **one actual set of color adjustments**. Easy slider coordinates contribute a deterministic `base` vector; Advanced edits contribute a `manualDelta` vector. The renderer and Advanced UI use `effective = clamp(base + manualDelta, parameterAllowedRange)`. The stored, unclamped delta remains intact to allow reversal of an Easy change; numeric Advanced controls show the **clamped rendered value**. A new Advanced target sets `manualDelta = requestedEffective - currentBase`. Switching tabs never changes results. Store Easy controls + manual deltas + masks; don't overwrite manual values on Easy movement.
 
-All Easy parameters start at neutral. Each Easy component derives from its absolute slider position, **not accumulated incremental floating-point changes**. Contribution vectors add together so overlapping edits remain predictable. Historical v1–v4 projects keep `underwaterMappingVersion: 1`; v5 and pre-adaptation v6 recipes keep version 2. New UI imports use version 3, described below. All mappings remain executable; saved projects are never silently recalculated.
+All Easy parameters start at neutral. Each Easy component derives from its absolute slider position, **not accumulated incremental floating-point changes**. Contribution vectors add together so overlapping edits remain predictable. Current edits use the mapping below. Evaluated contributions persist across gestures and reopen, with the pre-release compatibility policy described above.
 
-## Source-aware Water Color — mapping 3
+## Current source-aware Easy calibration
 
-Only Water Color changes in this mapping; Recovery, Light and Visibility retain mapping-2 coefficients. The pixel renderer is unchanged. The evaluator uses the compatible, persisted source/trim water profile, never a camera label or a current video frame. Values below are **provisional engine parameter units**, not Lightroom settings or calibrated camera responses.
+TASK 05 uses one pure mapping into existing engine parameters. All four controls have zero contribution at zero. For a bounded magnitude `u = |coordinate|/100`, strength is `s = u(1.6 − 0.6u)`. Its nonzero initial slope makes small moves useful, and its upper slope softens the endpoint. Recovery and Visibility accept only the positive side. Non-finite coordinates contribute zero. These coefficients remain provisional visual choices.
 
-Let `u = min(1, abs(WaterColor)/100)`, `s = u²(3−2u)`, and `k = c²(3−2c)` for the valid water confidence `c`. Normalize the nonnegative blue/aqua/green proportions to `b/a/g`. Invalid/unavailable/zero-confidence evidence gives `k=0` (generic fallback). Zero Water Color returns an exactly neutral vector. The smoothstep coordinate response has zero slope at zero and full limits.
+Water uses normalized blue/aqua/green proportions `b/a/g` and compatible scene confidence `c` directly, avoiding the previous second smoothstep attenuation of weak evidence. Positive contributions are `s` times the following values.
 
-For positive Water Color, multiply each expression by `s`:
-
-| Existing parameter | Full-scale expression |
+| Parameter | Full-scale expression |
 |---|---:|
-| Green Hue | `30 k (g + 0.4 a)` |
-| Aqua Hue | `16 + 24 k (a + 0.6 g) − 8 k b` |
-| Green Saturation | `−8 k g` |
-| Aqua Saturation | `−3 − 5 k a` |
-| Blue Saturation | `−2 + 4 k b` |
-| Aqua Luminance | `2 + 4 k a` |
-| Blue Luminance | `1` |
+| Green Hue | `70 c (g + 0.75 a)` |
+| Aqua Hue | `24 + 42 c (a + 0.6 g) − 18 c b` |
+| Green Saturation | `−10 c g` |
+| Aqua Saturation | `−3 − 7 c a` |
+| Blue Saturation | `7 c b` |
+| Aqua Luminance | `3 + 6 c a` |
+| Blue Luminance | `2` |
 
-This starts with restrained aqua shaping when evidence is weak, lets trusted aqua/green steer more, and reduces extra hue rotation for already blue water. It deliberately adds no global Temperature/Tint or Whites contribution, avoiding the broad foreground cast of the old positive Water curve. It cannot isolate a foreground sharing water hues. Green confidence is already conservative in scene version 1; the mapping does not force a categorical tropical-blue conversion.
+Negative Water has zero hue rotation, Aqua Saturation `−s(18+6ca)`, Blue Saturation `−s(24+4cb)`, Aqua Luminance `3s` and Blue Luminance `5s`. Unknown/unsupported water evidence sets `c=0`, retaining bounded aqua shaping without a Green Hue contribution. Water adds no white balance. HSL cannot semantically separate a subject sharing water hues.
 
-For negative Water Color, Hue stays zero. Aqua Saturation is `−s(8+4ka)`, Blue Saturation `−s(10+4kb)`, Aqua Luminance `2s`, and Blue Luminance `3s`; all other Water contributions are zero. This softens blue intensity without reversing positive hue shifts into green/magenta. Generic fallback remains useful but mild; naturally green or ambiguous scenes are not promised dramatic correction.
+Recovery support combines warm-channel confidence, usable red fraction, red deficiency and an already-warm foreground penalty. Missing evidence uses support 0.25. Absent red signal or already warm subjects reduce selective warm gain toward zero. Supported endpoints contribute up to Temperature 8, Tint 3, Red/Orange Saturation 28/32, Yellow Saturation 8, Red/Orange Luminance 3/4 and global Saturation 4, multiplied by support and `s`. Vibrance spans 6–26 before the warmth penalty. This is artistic amplification of available RGB signal.
 
-The evaluated Water vector is persisted in `ColorState.waterColorContribution` and stays fixed when other Easy sliders move. Manual deltas are independent. Drag-time source observations are frozen by the editor; analysis completion, tab switching, playback and reopen do not re-evaluate the grade. A later Water edit can use a new compatible source snapshot. Historical mapping-1/2 Water tables below are preserved verbatim and do not use scene observations.
+Positive Light uses p95 and working-space highlight risk to restrain exposure and compress highlights, and p50/noise to moderate dark-scene shadows. Exposure endpoint is approximately 0.37–1.1 EV depending on evidence, Shadows at most 24, Highlights −18 to −50, Contrast 3, all scaled by `s`. Negative Light uses Exposure −1.4 EV, Shadows −12, Highlights −6 and Blacks −5 at full scale. It preserves continuous signed darkening.
+
+Visibility emphasizes Contrast 10–14 and Clarity at most 28, with noise restraint, Blacks −3 to −5 and Highlights −4, scaled by `s`. Easy Dehaze is at most `20s × water confidence`, further reduced by tonal spread and noise. Missing water evidence gives no Easy Dehaze. The existing renderer additionally gates Dehaze with its separate robust water-color estimate. Ambiguous veiling-light color can therefore decline Dehaze even with useful hue observations. No extra spatial operator is introduced.
+
+Each evaluated control contribution is persisted and updated only when that coordinate changes or its contribution is first initialized. Base is their sum, effective is clamped base plus independent Advanced delta. Gesture-start observations stay frozen. Analysis completion, playback and reopen preserve evaluated values. Reset Easy clears all four contributions and retains manual deltas. Source/trim evidence is used only on intentional calibration, outside frame callbacks.
+
+Clarity's negative log guide produced non-finite guided bases on the reported full-resolution source. The repaired graph keeps log luminance as the filtered detail signal and uses bounded graded color as its guide. It reuses the creative kernel's SDR bounds, applying a pointwise clamp only when that kernel is bypassed. A finite-detail guard preserves the input pixel if an unexpected invalid base occurs. Radius, gain limits, processing order and Dehaze mathematics are unchanged.
 
 ## Canonical Advanced controls
 
@@ -66,62 +70,12 @@ Precise photographic look is **provisional** and should be tested against suppli
 
 Initial sliders, saved as integers:
 
-1. **Water Color**: `−100 ... +100`, neutral `0`. **Asymmetric**: negative = “Deepen Blue / reduce excess cyan” (never deliberately add green); positive = “Remove Green” (warm/magenta balance, green→aqua, aqua→blue, restrained green desaturation and blue emphasis). UI labels at endpoints and a centered neutral tick. This is *not* Blue↔Green symmetric white balance.
+1. **Water Color**: `−100 ... +100`, neutral `0`. **Asymmetric**: negative = “Deepen Blue / reduce excess cyan” (never deliberately add green); positive = selective green→aqua and aqua→blue shaping, restrained green desaturation and blue emphasis. UI labels at endpoints and a centered neutral tick. This is *not* Blue↔Green symmetric white balance.
 2. **Color Recovery**: `0 ... 100`, neutral `0`, mild red/orange/yellow + vibrance/saturation recovery; preserve sand/skin where possible; don't amplify clipped/noisy red data excessively.
 3. **Light**: `−100 ... +100`, neutral `0`, negative for darker, more subject-focused background; positive to brighten dark exposure while lifting shadows and protecting highlights.
-4. **Visibility**: `0 ... 100`, neutral `0`; v1 mapping uses contrast/black-level adjustment, while v2 adds restrained Clarity and Dehaze. Neither mapping promises to recover scene depth or lost wavelengths.
+4. **Visibility**: `0 ... 100`, neutral `0`; contrast/black-level adjustment plus source-aware Clarity and restrained Dehaze. Its coefficients are defined above.
 
-Each slider maps to **all named relevant Advanced controls**, not to a separate invisible effect. These *provisional*, deliberately conservative lookup knots are specified below; values are **Advanced UI units** except Exposure (EV). Omitted parameters = 0. Use piecewise-linear interpolation between knot values for v1; fit smooth monotone splines only after user-led color testing. This avoids an expensive/fragile curve-fitting system before we have sample target grades.
-
-### Historical Water Color curve — mapping 1/2 sample knots
-
-| Easy value | Temp | Tint | Green Hue | Aqua Hue | Green Sat | Aqua Sat | Blue Sat | Blue Lum | Whites |
-|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| −100 | 0 | 0 | 0 | +12 | 0 | −10 | +5 | −5 | 0 |
-| −50 | 0 | 0 | 0 | +6 | 0 | −5 | +2 | −2 | 0 |
-| 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| +50 | +7 | +7 | +25 | +15 | −10 | +2 | +4 | +1 | +2 |
-| +100 | +14 | +14 | +50 | +30 | −22 | +4 | +8 | +2 | +4 |
-
-At the positive end, a small Aqua Luminance increase (+0/+1/+2 at 0/+50/+100) may help but should be optional if testing causes washed-out blue water. Before adjusting Blue hue further, test whether Aqua→Blue and Green→Aqua already provide sufficient shift. Hue numbers are normalized mixer UI units (100 = 45° shift); these changes should be smooth across color-band boundaries.
-
-### Color Recovery curve — sample knots
-
-| Easy | Saturation | Vibrance | Red Sat | Orange Sat | Yellow Sat | Red Lum | Orange Lum | Yellow Lum | Green Lum | Aqua Lum | Blue Lum | Shadows |
-|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| 50 | +5 | +8 | +7 | +9 | +3 | −2 | +2 | +2 | +1 | +1 | −2 | +2 |
-| 100 | +10 | +16 | +14 | +18 | +6 | −4 | +4 | +4 | +2 | +2 | −4 | +4 |
-
-Why this shape: improve warm objects without over-warming every pixel. Reds may not contain usable signal at depth, so limit boost; warm object luminance is treated separately from the global tone. This is one balanced default; reef/open-water/people-and-sand scene profiles are a possible v2 improvement, **not an additional MVP slider**. If the actual scene has no red data, an Advanced refinement or mask is expected.
-
-### Light curve — sample knots
-
-| Easy | Exposure EV | Contrast | Highlights | Shadows | Whites | Blacks |
-|---:|---:|---:|---:|---:|---:|---:|
-| −100 | −0.80 | +5 | −8 | −20 | 0 | −10 |
-| −50 | −0.35 | +2 | −4 | −8 | 0 | −4 |
-| 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| +50 | +0.35 | +2 | −5 | +9 | +1 | 0 |
-| +100 | +0.80 | +4 | −12 | +18 | +2 | 0 |
-
-Negative end darkens an open-water background or washed-out scene without drastically changing WB. Positive end lifts shadows/exposure but restrains excessive sunlit highlights. A diver in the blue and a sun-facing shallow reef may still need manual/masked tuning. Users should judge brightness according to display and source quality, not a simulated depth value.
-
-### Visibility curve — sample knots
-
-| Easy | Contrast | Blacks | Highlights |
-|---:|---:|---:|---:|
-| 0 | 0 | 0 | 0 |
-| 50 | +6 | −4 | −2 |
-| 100 | +12 | −8 | −4 |
-
-This table remains the **v1 historical mapping**. New v5 recipes use `underwaterMappingVersion: 2` with the provisional knots below; no separate hidden Visibility filter runs.
-
-| Easy | Contrast | Blacks | Highlights | Clarity | Dehaze |
-|---:|---:|---:|---:|---:|---:|
-| 0 | 0 | 0 | 0 | 0 | 0 |
-| 50 | +4 | −3 | −2 | +8 | +10 |
-| 100 | +8 | −5 | −4 | +16 | +20 |
+Each slider contributes to the existing Advanced parameter vector. Effective values retain full internal precision and are rounded only for display. Historical lookup knots remain available through Git history.
 
 ## Correctness and behavior tests
 
@@ -134,4 +88,4 @@ This table remains the **v1 historical mapping**. New v5 recipes use `underwater
 
 ## Iteration workflow for user calibration
 
-Later, use actual underwater images to record: image type, starting settings, target manual grade, Easy-slider vector, visual acceptability and Advanced deltas. Revise lookup knots or add scene profiles only based on repeatable observed patterns. **Do not build a trained prediction model, image classifier or auto-white-balance system for v1.**
+Later, use actual underwater images to record: image type, starting settings, target manual grade, Easy-slider vector, visual acceptability and Advanced deltas. Revise calibration only from repeatable source observations and owner-reviewed comparisons. **Do not build a trained prediction model, image classifier or auto-white-balance system for v1.**

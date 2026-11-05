@@ -25,6 +25,7 @@ extern "C" float4 clarityV5(coreimage::sampler source, coreimage::sampler logIma
     float luminance = v5Luma(rgb);
     if (luminance <= 0.0001f) return pixel;
     float detail = logImage.sample(logImage.coord()).r - baseImage.sample(baseImage.coord()).r;
+    if (!isfinite(detail)) return pixel;
     float limited = 0.35f * tanh(detail / 0.35f);
     float noiseFloor = 0.02f + 4.0f * clamp(sigma, 0.0f, 0.02f);
     float texture = v5Smooth(noiseFloor, noiseFloor + 0.06f, abs(detail));
