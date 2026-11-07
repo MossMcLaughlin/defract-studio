@@ -7,6 +7,341 @@ import AppKit
 import EditorCore
 
 final class MediaIntegrationTests: XCTestCase {
+    @MainActor func testWorkflowVideoMetadataDuringTrimWaitsForCommit() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gate = DeferredSourceAnalysis()
+        defer { Task { await gate.finishAll() } }
+        let model = EditorModel(store: ProjectStore(directory: folder), analyzeSource: { try await gate.request($0, $1, $2) })
+        model.importURLs([fixtures.appendingPathComponent("test_media/videos/GX011247.MP4")])
+        XCTAssertNil(model.draft?.sourceColor)
+        model.beginGesture()
+        model.change { $0.videoTrim.startSeconds = 0.2; $0.videoTrim.endSeconds = 1.2 }
+        try await workflowWait { model.draft?.sourceColor != nil }
+        try await Task.sleep(for: .milliseconds(50))
+        let beforeCommit = await gate.count
+        XCTAssertEqual(beforeCommit, 0)
+        XCTAssertNil(model.draft?.noiseAnalysis)
+        model.endGesture()
+        try await workflowWait { await gate.count == 1 }
+        await gate.complete(0)
+        try await workflowWait { model.draft?.noiseAnalysis != nil }
+        XCTAssertEqual(model.draft?.noiseAnalysis?.identity.trim, model.draft?.videoTrim)
+        XCTAssertEqual(model.draft?.sourceColor?.sourceBitDepth, 10)
+        XCTAssertTrue(model.draft?.color.effective.isNeutral == true)
+        XCTAssertNil(model.error)
+    }
+
+    @MainActor func testWorkflowTrimSupersessionAndCachedUndo() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gate = DeferredSourceAnalysis()
+        defer { Task { await gate.finishAll() } }
+        let model = EditorModel(store: ProjectStore(directory: folder), analyzeSource: { try await gate.request($0, $1, $2) })
+        let video = try await workflowRecipe("videos/GX011247.MP4")
+        model.items = [EditHistory(video)]; model.select(video.id)
+        try await workflowWait { await gate.count == 1 }
+        await gate.complete(0)
+        try await workflowWait { model.draft?.noiseAnalysis != nil }
+        model.setEasy { $0.waterColor = 40; $0.visibility = 40 }
+        let initial = try XCTUnwrap(model.draft)
+        model.change { $0.videoTrim.startSeconds = 0.2; $0.videoTrim.endSeconds = 1.2 }
+        try await workflowWait { await gate.count == 2 }
+        model.beginGesture()
+        model.change { $0.videoTrim.startSeconds = 0.4 }
+        model.change { $0.videoTrim.startSeconds = 0.5 }
+        await gate.complete(1)
+        try await workflowWait { await gate.finished == 2 }
+        XCTAssertNil(model.draft?.noiseAnalysis)
+        model.endGesture()
+        try await workflowWait { await gate.count == 3 }
+        model.undo()
+        try await workflowWait { await gate.count == 4 }
+        model.undo()
+        XCTAssertEqual(model.draft?.videoTrim, initial.videoTrim)
+        XCTAssertEqual(model.draft?.noiseAnalysis, initial.noiseAnalysis)
+        await gate.complete(2); await gate.complete(3)
+        try await workflowWait { await gate.finished == 4 }
+        XCTAssertEqual(model.draft?.noiseAnalysis, initial.noiseAnalysis)
+        XCTAssertEqual(model.draft?.color, initial.color)
+        XCTAssertNil(model.error)
+        let count = await gate.count, cancelled = await gate.cancelledCompletions
+        XCTAssertEqual(count, 4); XCTAssertEqual(cancelled, 3)
+    }
+
+    @MainActor func testWorkflowRejectsWrongIdentityAndStaleFailure() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gate = DeferredSourceAnalysis()
+        defer { Task { await gate.finishAll() } }
+        let model = EditorModel(store: ProjectStore(directory: folder), analyzeSource: { try await gate.request($0, $1, $2) })
+        let first = try await workflowRecipe("photos/P8110319.JPG")
+        let second = try await workflowRecipe("photos/P9010603.JPG")
+        model.items = [first, second].map(EditHistory.init); model.select(first.id)
+        try await workflowWait { await gate.count == 1 }
+        let wrong = try SourceNoiseAnalysis.identity(recipe: second, url: URL(fileURLWithPath: second.sourcePath))
+        await gate.complete(0, identity: wrong)
+        try await workflowWait { await gate.finished == 1 }
+        // Give the collector an actor turn to retire the rejected request.
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertNil(model.draft?.noiseAnalysis)
+        model.select(first.id)
+        try await workflowWait { await gate.count == 2 }
+        await gate.complete(1)
+        try await workflowWait { model.draft?.noiseAnalysis != nil }
+        model.select(second.id)
+        try await workflowWait { await gate.count == 3 }
+        model.select(first.id)
+        await gate.complete(2, fail: true)
+        try await workflowWait { await gate.finished == 3 }
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.draft?.noiseAnalysis?.identity.sourcePath, first.sourcePath)
+        model.change { $0.sourcePath = folder.appendingPathComponent("Unavailable.jpg").path }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(model.draft?.noiseAnalysis)
+        XCTAssertNil(model.image)
+        XCTAssertNil(model.player)
+        XCTAssertTrue(model.error?.contains("Source is missing") == true)
+    }
+
+    @MainActor func testWorkflowVideoItemClearsTrimLimitAndSeeksIntoTrim() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gate = DeferredSourceAnalysis()
+        defer { Task { await gate.finishAll() } }
+        let model = EditorModel(store: ProjectStore(directory: folder), analyzeSource: { try await gate.request($0, $1, $2) })
+        let video = try await workflowRecipe("videos/GX011247.MP4")
+        model.items = [EditHistory(video)]; model.select(video.id)
+        try await workflowWait { model.player?.currentItem != nil }
+        let player = try XCTUnwrap(model.player), item = try XCTUnwrap(player.currentItem)
+        defer { player.pause() }
+        model.change { $0.videoTrim.endSeconds = 1 }
+        try await workflowWait { item.forwardPlaybackEndTime.isValid && abs(item.forwardPlaybackEndTime.seconds - 1) < 0.001 }
+        model.change { $0.videoTrim.endSeconds = nil }
+        try await workflowWait { !item.forwardPlaybackEndTime.isValid }
+        await player.seek(to: CMTime(seconds: 0.2, preferredTimescale: 600))
+        model.change { $0.videoTrim.startSeconds = 1; $0.videoTrim.endSeconds = 1.6 }
+        try await workflowWait { player.currentTime().seconds >= 0.99 }
+        XCTAssertTrue(model.player === player)
+        XCTAssertTrue(player.currentItem === item)
+        model.undo()
+        try await workflowWait { !item.forwardPlaybackEndTime.isValid }
+        XCTAssertNil(model.error)
+        let photo = try await workflowRecipe("photos/P9010603.JPG")
+        model.items.append(EditHistory(photo))
+        model.select(photo.id)
+        XCTAssertNil(model.player)
+        XCTAssertNil(model.image)
+        XCTAssertEqual(player.rate, 0)
+    }
+
+    @MainActor func testWorkflowRealMediaReuseAndCurrentProjectIntegration() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let calls = SourceAnalysisCalls()
+        let store = ProjectStore(directory: folder)
+        let model = EditorModel(store: store, analyzeSource: { try await calls.analyze($0, $1, $2) })
+        let paths = ["photos/P8110319.JPG", "photos/P8170533.JPG", "photos/P9010603.JPG",
+                     "videos/GX011123.MP4", "videos/GX011247.MP4"]
+        var hashes: [(URL, SHA256.Digest)] = [], updateTimes: [Double] = []
+        for path in paths {
+            let url = fixtures.appendingPathComponent("test_media/" + path)
+            hashes.append((url, try checksum(url)))
+            model.importURLs([url])
+            try await workflowWait { model.draft?.noiseAnalysis != nil }
+            let analysis = model.draft?.noiseAnalysis
+            model.beginGesture()
+            for strength in [40.0, 55, 70] {
+                let start = CFAbsoluteTimeGetCurrent()
+                model.setEasy { $0.waterColor = strength; $0.colorRecovery = strength; $0.light = strength * 0.7; $0.visibility = strength }
+                updateTimes.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            }
+            model.endGesture()
+            model.change { $0.color.setEffective(.exposure, to: $0.color.effective[.exposure] + 0.1) }
+            let color = model.draft?.color
+            model.showingOriginal = true; model.refresh(); model.showingOriginal = false; model.refresh()
+            XCTAssertEqual(model.draft?.color, color)
+            XCTAssertEqual(model.draft?.noiseAnalysis, analysis)
+            XCTAssertNotNil(RenderPlan(recipe: try XCTUnwrap(model.draft)).noiseAnalysis)
+        }
+        let first = try XCTUnwrap(model.items.first?.current.id)
+        model.select(first)
+        let snapshot = model.items.map(\.current)
+        let project = folder.appendingPathComponent("Real.defractproject")
+        try model.saveProject(to: project)
+        model.newProject(); model.openProject(project)
+        XCTAssertEqual(model.items.map { $0.current.color }, snapshot.map(\.color))
+        XCTAssertEqual(model.items.map { $0.current.renderWithAnalysis }, snapshot.map(\.renderWithAnalysis))
+        for (url, hash) in hashes { XCTAssertEqual(try checksum(url), hash) }
+        let count = await calls.count, mainStarts = await calls.mainThreadStarts
+        XCTAssertEqual(count, paths.count); XCTAssertEqual(mainStarts, 0)
+        let timings = await calls.timings
+        for (name, milliseconds) in timings { print("TASK06_ANALYSIS \(name) ms=\(milliseconds)") }
+        let sorted = updateTimes.sorted()
+        print("TASK06_SCHEDULING n=\(sorted.count) median_ms=\(sorted[sorted.count/2]) max_ms=\(sorted.last!) requests=\(count)")
+    }
+    @MainActor private func workflowRecipe(_ path: String) async throws -> EditRecipe {
+        let url = fixtures.appendingPathComponent("test_media/" + path)
+        var recipe = EditRecipe(sourcePath: url.path, kind: path.hasPrefix("videos/") ? .video : .photo)
+        recipe.sourceColor = try await MediaIO.sourceColorDescriptor(url: url, kind: recipe.kind)
+        return recipe
+    }
+
+    @MainActor private func workflowWait(file: StaticString = #filePath, line: UInt = #line, _ condition: () async -> Bool) async throws {
+        for _ in 0..<500 {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Workflow condition did not complete", file: file, line: line)
+        throw CocoaError(.userCancelled)
+    }
+
+    @MainActor func testWorkflowSwitchAndSameProjectReopenRejectStaleAnalysis() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gate = DeferredSourceAnalysis()
+        defer { Task { await gate.finishAll() } }
+        let model = EditorModel(store: ProjectStore(directory: folder), analyzeSource: { try await gate.request($0, $1, $2) })
+        let photo = try await workflowRecipe("photos/P8110319.JPG")
+        let video = try await workflowRecipe("videos/GX011247.MP4")
+        let macro = try await workflowRecipe("photos/P8170533.JPG")
+        model.items = [photo, video, macro].map(EditHistory.init)
+        model.select(photo.id)
+        try await workflowWait { await gate.count == 1 }
+        model.select(photo.id); model.refresh()
+        model.select(video.id)
+        try await workflowWait { await gate.count == 2 }
+        model.select(macro.id)
+        try await workflowWait { await gate.count == 3 }
+        await gate.complete(0); await gate.complete(1)
+        try await workflowWait { await gate.finished == 2 }
+        XCTAssertNil(model.draft?.noiseAnalysis)
+        XCTAssertTrue(model.items.allSatisfy { $0.current.noiseAnalysis == nil })
+        await gate.complete(2)
+        try await workflowWait { model.draft?.noiseAnalysis != nil }
+        XCTAssertEqual(model.draft?.noiseAnalysis?.identity.sourcePath, macro.sourcePath)
+        model.select(photo.id)
+        try await workflowWait { await gate.count == 4 }
+        let project = folder.appendingPathComponent("Current.defractproject")
+        try model.saveProject(to: project)
+        model.newProject(); model.openProject(project)
+        try await workflowWait { await gate.count == 5 }
+        await gate.complete(3)
+        try await workflowWait { await gate.finished == 4 }
+        XCTAssertNil(model.draft?.noiseAnalysis)
+        await gate.complete(4)
+        try await workflowWait { model.draft?.noiseAnalysis?.chromaSigma == 0.005 }
+        XCTAssertEqual(model.selectedID, photo.id)
+        XCTAssertNil(model.error)
+        let cancelled = await gate.cancelledCompletions
+        XCTAssertEqual(cancelled, 3)
+    }
+
+    @MainActor func testWorkflowGestureCommitAtSelectionSaveAndUndo() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gate = DeferredSourceAnalysis()
+        defer { Task { await gate.finishAll() } }
+        let store = ProjectStore(directory: folder)
+        let model = EditorModel(store: store, analyzeSource: { try await gate.request($0, $1, $2) })
+        let photo = try await workflowRecipe("photos/P8110319.JPG")
+        let other = try await workflowRecipe("photos/P9010603.JPG")
+        model.items = [photo, other].map(EditHistory.init)
+        model.select(photo.id)
+        model.beginGesture()
+        for value in 20...40 { model.setEasy { $0.waterColor = Double(value) } }
+        model.change { $0.geometry.aspect = .fourFive; $0.masks = [EditMask(name: "Local", kind: .radial)] }
+        model.image = NSImage(size: NSSize(width: 10, height: 10))
+        model.select(other.id)
+        XCTAssertNil(model.image)
+        XCTAssertEqual(model.items[0].current.color.easy.waterColor, 40)
+        XCTAssertEqual(model.items[0].current.geometry.aspect, .fourFive)
+        XCTAssertEqual(model.items[0].current.masks.count, 1)
+        XCTAssertEqual(model.items[0].undoStack.count, 1)
+        model.beginGesture(); model.setEasy { $0.waterColor = 70 }
+        let project = folder.appendingPathComponent("Gesture.defractproject")
+        try model.saveProject(to: project)
+        XCTAssertEqual(model.items[1].current.color.easy.waterColor, 70)
+        XCTAssertEqual(model.items[1].undoStack.count, 1)
+        let reopened = EditorModel(store: store, analyzeSource: { try await gate.request($0, $1, $2) })
+        reopened.openProject(project)
+        XCTAssertEqual(reopened.draft?.color.easy.waterColor, 70)
+        model.beginGesture(); model.setEasy { $0.light = 30 }
+        model.undo()
+        XCTAssertEqual(model.draft?.color.easy.light, 0)
+        model.redo()
+        XCTAssertEqual(model.draft?.color.easy.light, 30)
+        model.endGesture()
+        XCTAssertEqual(model.items[1].undoStack.count, 2)
+    }
+
+    @MainActor func testWorkflowLateAnalysisKeepsFallbackPixelsUntilNextEdit() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let gate = DeferredSourceAnalysis()
+        defer { Task { await gate.finishAll() } }
+        let store = ProjectStore(directory: folder)
+        let model = EditorModel(store: store, analyzeSource: { try await gate.request($0, $1, $2) })
+        let photo = try await workflowRecipe("photos/P8110319.JPG")
+        model.items = [EditHistory(photo)]; model.select(photo.id)
+        try await workflowWait { await gate.count == 1 }
+        model.beginGesture()
+        model.setEasy { $0.waterColor = 40; $0.colorRecovery = 40; $0.light = 30; $0.visibility = 40 }
+        model.change { $0.detail.autoProtection = false; $0.color.setEffective(.dehaze, to: 30) }
+        let before = try XCTUnwrap(model.draft)
+        let pixels = try MediaIO.photoPreviewCGImage(url: URL(fileURLWithPath: photo.sourcePath), recipe: before, maxPixelSize: 900)
+        await gate.complete(0)
+        try await workflowWait { model.draft?.noiseAnalysis != nil }
+        XCTAssertEqual(model.draft?.color, before.color)
+        let after = try XCTUnwrap(model.draft)
+        let late = try MediaIO.photoPreviewCGImage(url: URL(fileURLWithPath: photo.sourcePath), recipe: after, maxPixelSize: 900)
+        let difference = meanRGBDifference(pixels, late)
+        print("TASK06_LATE_ANALYSIS mean_rgb_difference=\(difference)")
+        XCTAssertEqual(difference, 0, accuracy: 0.000001)
+        XCTAssertNil(RenderPlan(recipe: after).noiseAnalysis)
+        model.endGesture()
+        model.change { $0.sourceColor?.fullRange = true }
+        try await workflowWait { await gate.count == 2 }
+        model.beginGesture()
+        model.setEasy { $0.waterColor = 70; $0.colorRecovery = 70; $0.light = 50; $0.visibility = 70 }
+        model.endGesture()
+        let completed = try XCTUnwrap(model.draft)
+        let completedPixels = try MediaIO.photoPreviewCGImage(url: URL(fileURLWithPath: photo.sourcePath), recipe: completed, maxPixelSize: 900)
+        await gate.complete(1)
+        try await workflowWait { model.draft?.noiseAnalysis != nil }
+        let afterCompletion = try XCTUnwrap(model.draft)
+        let publishedPixels = try MediaIO.photoPreviewCGImage(url: URL(fileURLWithPath: photo.sourcePath), recipe: afterCompletion, maxPixelSize: 900)
+        XCTAssertEqual(meanRGBDifference(completedPixels, publishedPixels), 0, accuracy: 0.000001)
+        let project = folder.appendingPathComponent("Fallback.defractproject")
+        try model.saveProject(to: project)
+        var exported: [CGImage] = []
+        for (index, recipe) in [completed, afterCompletion].enumerated() {
+            let output = folder.appendingPathComponent("Frozen\(index).png")
+            try MediaIO.exportPhoto(url: URL(fileURLWithPath: photo.sourcePath), to: output, recipe: recipe, format: .png)
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(output as CFURL, nil))
+            exported.append(try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)))
+        }
+        XCTAssertEqual(meanRGBDifference(exported[0], exported[1]), 0)
+        let firstPixels = try XCTUnwrap(exported[0].dataProvider?.data) as Data
+        let secondPixels = try XCTUnwrap(exported[1].dataProvider?.data) as Data
+        XCTAssertEqual(firstPixels, secondPixels)
+        let reopened = EditorModel(store: store, analyzeSource: { try await gate.request($0, $1, $2) })
+        reopened.openProject(project)
+        XCTAssertNil(RenderPlan(recipe: try XCTUnwrap(reopened.draft)).noiseAnalysis)
+        reopened.refresh()
+        XCTAssertEqual(reopened.draft?.color, completed.color)
+        reopened.change { $0.outputFrame = OutputFrame(width: 900, height: 1200, mode: .fit); $0.videoCodec = .hevc }
+        XCTAssertNil(RenderPlan(recipe: try XCTUnwrap(reopened.draft)).noiseAnalysis)
+        reopened.undo()
+        reopened.beginGesture(); reopened.setEasy { $0.waterColor = 71 }; reopened.endGesture()
+        XCTAssertNotNil(RenderPlan(recipe: try XCTUnwrap(reopened.draft)).noiseAnalysis)
+        reopened.undo()
+        XCTAssertNil(RenderPlan(recipe: try XCTUnwrap(reopened.draft)).noiseAnalysis)
+        reopened.redo()
+        XCTAssertNotNil(RenderPlan(recipe: try XCTUnwrap(reopened.draft)).noiseAnalysis)
+        let count = await gate.count
+        XCTAssertEqual(count, 2)
+    }
     func testSceneAnalysisUsesFramesInsideSelectedTrim() async throws {
         let url = fixtures.appendingPathComponent("test_media/videos/GX011123.MP4")
         var recipe = EditRecipe(sourcePath: url.path, kind: .video)
@@ -1178,5 +1513,62 @@ final class MediaIntegrationTests: XCTestCase {
         reopened.openProject(project)
         XCTAssertEqual(reopened.draft?.id, recipe.id)
         XCTAssertEqual(reopened.draft?.sourcePath, recipe.sourcePath)
+    }
+}
+
+private actor DeferredSourceAnalysis {
+    private struct Pending {
+        let identity: NoiseAnalysisIdentity
+        var continuation: CheckedContinuation<NoiseAnalysis, Error>?
+    }
+    private var pending: [Pending] = []
+    private(set) var finished = 0
+    private(set) var cancelledCompletions = 0
+    var count: Int { pending.count }
+
+    func request(_ url: URL, _ recipe: EditRecipe, _ identity: NoiseAnalysisIdentity) async throws -> NoiseAnalysis {
+        defer {
+            finished += 1
+            if Task.isCancelled { cancelledCompletions += 1 }
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            pending.append(Pending(identity: identity, continuation: continuation))
+        }
+    }
+
+    func complete(_ index: Int, identity: NoiseAnalysisIdentity? = nil, fail: Bool = false) {
+        guard pending.indices.contains(index), let continuation = pending[index].continuation else { return }
+        pending[index].continuation = nil
+        if fail { continuation.resume(throwing: CocoaError(.fileReadUnknown)); return }
+        let water = WaterAnalysis(red: 0.03, green: 0.14, blue: 0.4, confidence: 1, samples: 80, frameCount: 1)
+        continuation.resume(returning: NoiseAnalysis(identity: identity ?? pending[index].identity,
+            chromaSigma: Double(index + 1) / 1000, luminanceSigma: 0.01,
+            confidence: 1, validTiles: 12, frameCount: 1, water: water))
+    }
+
+    func finishAll() {
+        for index in pending.indices where pending[index].continuation != nil {
+            pending[index].continuation?.resume(throwing: CancellationError())
+            pending[index].continuation = nil
+        }
+    }
+}
+
+private actor SourceAnalysisCalls {
+    private(set) var count = 0
+    private(set) var mainThreadStarts = 0
+    private(set) var timings: [(String, Double)] = []
+
+    private func recordStart() {
+        count += 1
+        if Thread.isMainThread { mainThreadStarts += 1 }
+    }
+
+    func analyze(_ url: URL, _ recipe: EditRecipe, _ identity: NoiseAnalysisIdentity) async throws -> NoiseAnalysis {
+        recordStart()
+        let start = CFAbsoluteTimeGetCurrent()
+        let result = try await SourceNoiseAnalysis.analyze(url: url, recipe: recipe, identity: identity)
+        timings.append((url.lastPathComponent, (CFAbsoluteTimeGetCurrent() - start) * 1000))
+        return result
     }
 }

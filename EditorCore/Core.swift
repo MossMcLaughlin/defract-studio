@@ -20,7 +20,8 @@ public struct RenderPlan: Sendable {
         workingSpace = version == 1 ? .legacySRGB : .extendedLinearSRGB
         sourceColor = recipe.sourceColor
         detail = recipe.detail
-        noiseAnalysis = recipe.noiseAnalysis?.identity.matches(recipe) == true ? recipe.noiseAnalysis : nil
+        noiseAnalysis = recipe.renderWithAnalysis != false && recipe.noiseAnalysis?.identity.matches(recipe) == true
+            ? recipe.noiseAnalysis : nil
         color = recipe.color
         masks = recipe.masks
         geometry = recipe.geometry

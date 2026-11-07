@@ -2,6 +2,16 @@
 
 `EditorApp.xcodeproj` has one macOS app target (`EditorApp/`), one portable framework (`EditorCore/`), and one XCTest target (`EditorTests/`). `EditorApp/App.swift` is the entry point. The target is macOS 15+ on Apple Silicon. Local Debug builds are unsandboxed and need no external package; sandboxed distribution would require security-scoped source bookmarks, signing, and further testing.
 
+## Current workflow reliability (TASK 06, 2026-11-07)
+
+`EditorModel` finishes the active gesture before selection changes, Save, transition confirmation, Undo or Redo. Repeated gesture starts retain the first snapshot. Interrupted drags commit once, including mask/geometry edits. Selection clears the previous preview/player after capturing playback intent, and a delayed initial seek checks its preview revision again before resuming playback. Missing references invalidate queued previews. Existing video items reset an absent Out limit to `CMTime.invalid` and seek into an updated trim when needed.
+
+Analysis remains the existing detached utility task. Cancellation retires its handle/identity and advances the revision before cached-result reuse, including Undo and workspace replacement. Publication checks the returned identity, current selection/revision, filesystem fingerprint, interpretation and both draft/committed trim. Metadata enrichment preserves the draft's own compatible analysis. A trim under an uncommitted gesture waits for commit before analysis starts. The initializer accepts a defaulted analysis closure so tests can deterministically release cancelled, failed and stale producers.
+
+`EditRecipe.renderWithAnalysis` records the current edit's rendering choice. An early edit keeps `false` when compatible evidence was unavailable at gesture start. Completed analysis is still cached in the existing recipe and available to `SourceObservations`, while `RenderPlan` keeps it out of that edit's technical processing. The next intentional Color, Detail or mask edit can adopt compatible evidence. Geometry, export settings and refresh alone preserve the choice. Undo, project save/reopen and interpretation invalidation carry this single optional flag. An unspecified flag uses normal direct-core rendering. Renderer/mapping versions and the project envelope version stay unchanged.
+
+This closes a measured gap between frozen coefficients and frozen pixels. Late noise/water evidence previously changed a controlled Dehaze preview despite unchanged Easy values. Current tests require stable previews and byte-identical decoded native PNG exports, through analysis completion and current-project reopen. No second analysis cache, migration layer, new calibration or spatial pass is introduced.
+
 ## Adaptive Easy implementation (TASK 05, 2026-11-05)
 
 `ColorState` evaluates one current `EasyMapping` into ordinary engine parameters. New core recipes and UI imports use mapping marker 3 and renderer/schema 6. Old Easy tables are removed under the approved pre-release policy. The stored marker remains readable, and an Easy edit selects the current mapping. Existing renderer dispatch is retained. Recreate old test projects when reviewing the new look. No migration, source-media rewrite or automatic project deletion is added.

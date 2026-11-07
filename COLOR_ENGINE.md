@@ -46,6 +46,8 @@ Visibility emphasizes Contrast 10–14 and Clarity at most 28, with noise restra
 
 Each evaluated control contribution is persisted and updated only when that coordinate changes or its contribution is first initialized. Base is their sum, effective is clamped base plus independent Advanced delta. Gesture-start observations stay frozen. Analysis completion, playback and reopen preserve evaluated values. Reset Easy clears all four contributions and retains manual deltas. Source/trim evidence is used only on intentional calibration, outside frame callbacks.
 
+The current editor also persists `EditRecipe.renderWithAnalysis`. An edit made before evidence is ready keeps that flag false, including source protection, Dehaze and sharpening's analysis-dependent threshold. Analysis can finish and be cached without changing that rendering choice. A later intentional Color/Detail/mask edit adopts compatible evidence from its gesture snapshot. Refresh, geometry and output settings preserve the choice, as do save/reopen and undo. An unspecified flag permits the normal direct-core analysis path. Source interpretation invalidation freezes the absence of its discarded profile. This integration contract changes no calibration coefficients or pixel operators.
+
 Clarity's negative log guide produced non-finite guided bases on the reported full-resolution source. The repaired graph keeps log luminance as the filtered detail signal and uses bounded graded color as its guide. It reuses the creative kernel's SDR bounds, applying a pointwise clamp only when that kernel is bypassed. A finite-detail guard preserves the input pixel if an unexpected invalid base occurs. Radius, gain limits, processing order and Dehaze mathematics are unchanged.
 
 ## Canonical Advanced controls

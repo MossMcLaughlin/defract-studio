@@ -1,8 +1,50 @@
 # Project verification and status
 
-Last updated 2026-11-05. Current TASK 05 results supersede earlier pre-release mapping and artifact notes below.
+Last updated 2026-11-07. Current TASK 06 results supersede earlier workflow notes.
 
-## Adaptive Easy TASK 05
+## Adaptive Easy TASK 06
+
+Baseline `53fc752`. Completed current-workflow hardening with the existing analysis/recipe infrastructure. Calibration coefficients, shaders, UI, sampling policy, renderer/mapping versions and the project envelope version stay unchanged.
+
+### Verification
+
+Release build succeeded. Full regression suite passed **83 tests, 0 failures, 0 skips** in **75.6 s**, including eight new workflow tests and the existing native artifact, photo/mask, H.264 and decoded Main10 tests. Logs are `/tmp/defract-task06-build.log` and `/tmp/defract-task06-final-full.log`. The suite includes full decoded PNG byte equality. Existing unused-URL and AppIntents metadata warnings remain.
+
+| Transition | Verified result |
+|---|---|
+| Photo → video → macro, delayed/cancelled results, same-project reopen | Stale results remain isolated. Five controlled requests included three cancelled completions. Existing revision guards were retained and returned identities are now checked explicitly. |
+| Interrupted drag, selection, Save, Undo/Redo | Colour, mask and geometry edits commit once. Pending draft edits survive selection and current-project save/reopen. |
+| Analysis during and after a fallback drag | Sampled preview difference is zero. Decoded native PNG output is byte-identical before/after completion. The current rendering choice survives reopen and undo, with ready evidence adopted by the next grading edit. |
+| Rapid trims and cached Undo | Four controlled requests included three cancelled completions. Old-trim results cannot replace the restored full-trim profile. |
+| Video metadata arriving during a trim drag | No analysis starts for the uncommitted trim. Exactly one starts after commit. |
+| Reused AVPlayerItem | Clearing Out removes the previous end limit. Moving In beyond the current position seeks into the new trim. |
+| Wrong identities, stale errors, missing reference | Invalid results/errors stay isolated. Missing-reference refresh invalidates queued previews and leaves the missing-source notice visible. |
+
+The red baseline reproduced lost uncommitted edits and a **0.009159** sampled RGB change after controlled late analysis, despite unchanged colour values. The fix stores one optional `renderWithAnalysis` choice in the existing recipe. Ready evidence remains cached for future grading edits. New/Open/selection retire pending requests consistently, and completed cached profiles avoid duplicate analysis. No additional persistence subsystem or migration was added. An intermediate test compilation error used String instead of the existing SHA256 digest type and was corrected.
+
+### Focused real media and costs
+
+Imported deep P8110319, flash P8170533, above-water P9010603, green 8-bit GX011123 and 10-bit Rec.709 SDR GX011247 through the normal model. Moderate/strong combined grades, Advanced deltas, Before/After refresh, selection and fresh-project save/reopen retained their state. Exactly **five analyses** ran across those imports, edits and reopen. All started off the main thread. The 15 slider-update calls took **0.059 ms median / 0.099 ms maximum** to schedule. This excludes decode, composition construction, rendering and displayed latency.
+
+Observed initial analysis times were **99 / 110 / 123 / 906 / 1,158 ms**, respectively. These are one-run integration observations. The separate focused run measured 109 / 133 / 142 / 916 / 1,213 ms. They establish reuse and request counts without a performance-improvement claim. No new per-frame analysis or full-image pass was introduced.
+
+SHA-256 was checked before/after the five-source integration test, with originals unchanged. Full values are also in `/tmp/defract-task06-media-sha256.txt`.
+
+| Source | SHA-256 |
+|---|---|
+| P8110319.JPG | `ae79f0c6e0397a239d32600d4dee956a2630b1aef374c3afb2bb9ef46845ab5f` |
+| P8170533.JPG | `b6c3a4627657b41c7b0cb67af39dd0d32dd443aa7258a3c42c99030ef9f931a9` |
+| P9010603.JPG | `7290590b4dcdc2e199511fe19cb0b7f9d4b90946cc2ee1b5d3f8a194d356a0d1` |
+| GX011123.MP4 | `7ea49d30c659c43d95a96d8558272cc0c4b7bf65a7a36cbedde6f5b28b45c2a6` |
+| GX011247.MP4 | `a866aa69ce361bf11e3880cada91396e1e955532b10adb01ccf3c247cc47c288` |
+
+### Remaining review
+
+Verification was automated through model, AVPlayerItem and media adapters. GUI pointer dragging, mode-tab interaction, sustained playback/shimmer, owner colour judgment and macOS 15 execution remain open. Task 05's variable 1800-pixel idle-preview timings and accurate video-decoding cost remain for the dedicated performance phase. Native cancellation latency and edit-storm composition cost were not profiled here.
+
+Stop after TASK 06. The smallest useful TASK 07 is owner visual review of existing moderate/strong comparisons plus real GUI drag/switch/trim/undo checks, recording subjective and responsiveness failures before authorizing further calibration or broad optimization.
+
+## Prior Adaptive Easy TASK 05
 
 Baseline `7d1006e`. Completed artifact repair, confidence review and four-slider calibration. One current Easy mapping replaces historical tables under the approved pre-release policy. Evaluated contributions, Advanced deltas, gesture freezing, undo/reset, masks and reopen remain covered. Recreate pre-release test projects for review. No migration or deletion was performed.
 

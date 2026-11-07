@@ -438,6 +438,8 @@ public struct EditRecipe: Codable, Equatable, Sendable {
     public var sourceColor: SourceColorDescriptor?
     public var technicalDetail: TechnicalDetail?
     public var noiseAnalysis: NoiseAnalysis?
+    /// An edit begun without analysis keeps that rendering choice until another deliberate edit.
+    public var renderWithAnalysis: Bool?
     public var id = UUID()
     public var sourcePath: String
     public var kind: MediaKind
@@ -492,29 +494,45 @@ public struct EditHistory: Codable, Sendable {
 
     public mutating func setSourceColor(_ descriptor: SourceColorDescriptor) {
         let interpretation = descriptor.analysisInterpretation
-        if current.sourceColor?.analysisInterpretation != interpretation { current.noiseAnalysis = nil }
+        if current.sourceColor?.analysisInterpretation != interpretation {
+            current.noiseAnalysis = nil
+            current.renderWithAnalysis = false
+        }
         current.sourceColor = descriptor
         for index in undoStack.indices where undoStack[index].sourcePath == current.sourcePath {
-            if undoStack[index].sourceColor?.analysisInterpretation != interpretation { undoStack[index].noiseAnalysis = nil }
+            if undoStack[index].sourceColor?.analysisInterpretation != interpretation {
+                undoStack[index].noiseAnalysis = nil
+                undoStack[index].renderWithAnalysis = false
+            }
             undoStack[index].sourceColor = descriptor
         }
         for index in redoStack.indices where redoStack[index].sourcePath == current.sourcePath {
-            if redoStack[index].sourceColor?.analysisInterpretation != interpretation { redoStack[index].noiseAnalysis = nil }
+            if redoStack[index].sourceColor?.analysisInterpretation != interpretation {
+                redoStack[index].noiseAnalysis = nil
+                redoStack[index].renderWithAnalysis = false
+            }
             redoStack[index].sourceColor = descriptor
         }
     }
 
     public mutating func setNoiseAnalysis(_ analysis: NoiseAnalysis?) {
         current.noiseAnalysis = analysis
+        if analysis == nil { current.renderWithAnalysis = false }
         for index in undoStack.indices {
             let applies = analysis.map { $0.identity.matches(undoStack[index]) }
                 ?? (undoStack[index].sourcePath == current.sourcePath)
-            if applies { undoStack[index].noiseAnalysis = analysis }
+            if applies {
+                undoStack[index].noiseAnalysis = analysis
+                if analysis == nil { undoStack[index].renderWithAnalysis = false }
+            }
         }
         for index in redoStack.indices {
             let applies = analysis.map { $0.identity.matches(redoStack[index]) }
                 ?? (redoStack[index].sourcePath == current.sourcePath)
-            if applies { redoStack[index].noiseAnalysis = analysis }
+            if applies {
+                redoStack[index].noiseAnalysis = analysis
+                if analysis == nil { redoStack[index].renderWithAnalysis = false }
+            }
         }
     }
 

@@ -41,6 +41,7 @@ final class EditorModel: ObservableObject {
     var closeWindowAfterExport: (() -> Void)?
 
     private let store: ProjectStore
+    private let analyzeSource: @Sendable (URL, EditRecipe, NoiseAnalysisIdentity) async throws -> NoiseAnalysis
     private var renderingRevision = 0
     private var gestureStart: EditRecipe?
     private var previewTask: Task<Void, Never>?
@@ -55,7 +56,11 @@ final class EditorModel: ObservableObject {
     @Published private(set) var workspaceRevision = 0
     private var colorProbeTasks: [Task<Void, Never>] = []
 
-    init(store: ProjectStore? = nil) {
+    init(store: ProjectStore? = nil,
+         analyzeSource: @escaping @Sendable (URL, EditRecipe, NoiseAnalysisIdentity) async throws -> NoiseAnalysis = {
+             try await SourceNoiseAnalysis.analyze(url: $0, recipe: $1, identity: $2)
+         }) {
+        self.analyzeSource = analyzeSource
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.store = store ?? ProjectStore(directory: support.appendingPathComponent("PhotoVideoEditor/Projects"))
         do {
@@ -86,8 +91,8 @@ final class EditorModel: ObservableObject {
     private func clearWorkspace() {
         workspaceRevision += 1
         renderingRevision += 1
-        analysisRevision += 1
-        previewTask?.cancel(); analysisTask?.cancel(); subjectTask?.cancel()
+        cancelAnalysis()
+        previewTask?.cancel(); subjectTask?.cancel()
         colorProbeTasks.forEach { $0.cancel() }; colorProbeTasks.removeAll()
         player?.pause(); player = nil; image = nil; draft = nil; items = []
         selectedMaskID = nil; previewSourcePath = nil; sourceSize = .zero
@@ -108,6 +113,8 @@ final class EditorModel: ObservableObject {
     }
 
     @discardableResult func saveProject(to destination: URL) throws -> Bool {
+        finishGesture()
+        scheduleNoiseAnalysisIfNeeded()
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         let file = ProjectFile(items: items.map { EditHistory($0.current) }, selectedID: selectedID)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -131,6 +138,7 @@ final class EditorModel: ObservableObject {
     }
 
     func confirmTransition() -> Bool {
+        finishGesture()
         guard projectDirty || autosaveFailed else { return true }
         let alert = NSAlert(); alert.messageText = "Save changes to \(projectName)?"
         alert.informativeText = "Your project edits and imported file references will be lost if discarded. Original media will remain untouched."
@@ -239,8 +247,12 @@ final class EditorModel: ObservableObject {
                       items[index].current.sourceFileSize == expectedSize else { return }
                 items[index].setSourceColor(descriptor)
                 if draft?.id == id {
+                    let interpretationChanged = draft?.sourceColor?.analysisInterpretation != descriptor.analysisInterpretation
                     draft?.sourceColor = descriptor
-                    draft?.noiseAnalysis = items[index].current.noiseAnalysis
+                    if interpretationChanged {
+                        draft?.noiseAnalysis = nil
+                        draft?.renderWithAnalysis = false
+                    }
                 }
                 persist(index)
                 if selectedID == id { scheduleNoiseAnalysisIfNeeded() }
@@ -255,14 +267,15 @@ final class EditorModel: ObservableObject {
     }
 
     func select(_ id: UUID) {
+        guard let candidate = items.first(where: { $0.current.id == id }) else { return }
+        guard FileManager.default.fileExists(atPath: candidate.current.sourcePath) else { return }
+        finishGesture()
         guard let history = items.first(where: { $0.current.id == id }) else { return }
-        guard FileManager.default.fileExists(atPath: history.current.sourcePath) else { return }
         let changedSource = selectedID != id
+        let previousPlayer = changedSource ? player : nil
         if changedSource {
-            analysisTask?.cancel()
-            analysisTask = nil
-            analysisRequestIdentity = nil
-            analysisRevision += 1
+            cancelAnalysis()
+            previewTask?.cancel()
         }
         draft = history.current
         selectedMaskID = history.current.masks.first?.id
@@ -272,11 +285,13 @@ final class EditorModel: ObservableObject {
         if projectURL != nil && changedSource { projectDirty = true }
         scheduleNoiseAnalysisIfNeeded()
         refresh()
+        previousPlayer?.pause()
+        if changedSource { image = nil; player = nil }
     }
 
     func toggleCropEditing() { cropEditing.toggle(); refresh() }
 
-    func beginGesture() { gestureStart = draft }
+    func beginGesture() { if gestureStart == nil { gestureStart = draft } }
     func setEasy(_ update: (inout EasySettings) -> Void) {
         guard let current = draft, let snapshot = gestureStart ?? draft else { return }
         let sameSource = snapshot.id == current.id && snapshot.sourcePath == current.sourcePath
@@ -287,10 +302,15 @@ final class EditorModel: ObservableObject {
         change { $0.color.setEasy(update, observations: observations) }
     }
     func endGesture() {
-        if gestureStart != nil { commit() }
-        gestureStart = nil
+        finishGesture()
         scheduleNoiseAnalysisIfNeeded()
         refresh()
+    }
+
+    private func finishGesture() {
+        guard gestureStart != nil else { return }
+        commit()
+        gestureStart = nil
     }
 
     func change(_ update: (inout EditRecipe) -> Void) {
@@ -299,7 +319,13 @@ final class EditorModel: ObservableObject {
         update(&recipe)
         let sourceChanged = recipe.sourcePath != previous.sourcePath || recipe.videoTrim != previous.videoTrim
             || recipe.sourceColor?.analysisInterpretation != previous.sourceColor?.analysisInterpretation
-        if sourceChanged { recipe.noiseAnalysis = nil }
+        if sourceChanged {
+            recipe.noiseAnalysis = nil
+            recipe.renderWithAnalysis = false
+            cancelAnalysis()
+        } else if recipe.color != previous.color || recipe.detail != previous.detail || recipe.masks != previous.masks {
+            recipe.renderWithAnalysis = (gestureStart ?? previous).noiseAnalysis?.identity.matches(recipe) == true
+        }
         draft = recipe
         refresh()
         if gestureStart == nil {
@@ -396,6 +422,7 @@ final class EditorModel: ObservableObject {
     }
 
     func undo() {
+        finishGesture()
         guard let id = selectedID, let index = items.firstIndex(where: { $0.current.id == id }) else { return }
         items[index].undo()
         draft = items[index].current
@@ -406,6 +433,7 @@ final class EditorModel: ObservableObject {
     }
 
     func redo() {
+        finishGesture()
         guard let id = selectedID, let index = items.firstIndex(where: { $0.current.id == id }) else { return }
         items[index].redo()
         draft = items[index].current
@@ -421,15 +449,24 @@ final class EditorModel: ObservableObject {
         catch { autosaveFailed = true; self.error = "Autosave failed; edits remain in memory. \(error.localizedDescription)" }
     }
 
+    private func cancelAnalysis() {
+        analysisTask?.cancel()
+        analysisTask = nil
+        analysisRequestIdentity = nil
+        analysisRevision += 1
+    }
+
     private func scheduleNoiseAnalysisIfNeeded() {
         guard let recipe = draft, (recipe.rendererVersion ?? 1) >= 4 else { return }
         if recipe.kind == .video && recipe.sourceColor == nil { return }
         let url = URL(fileURLWithPath: recipe.sourcePath)
         guard let identity = try? SourceNoiseAnalysis.identity(recipe: recipe, url: url) else { return }
+        if analysisRequestIdentity != identity { cancelAnalysis() }
         if recipe.noiseAnalysis?.identity == identity { return }
         if analysisRequestIdentity == identity { return }
-        analysisTask?.cancel()
-        analysisRevision += 1
+        if gestureStart != nil,
+           let committed = items.first(where: { $0.current.id == recipe.id })?.current,
+           !identity.matches(committed) { return }
         let revision = analysisRevision
         analysisRequestIdentity = identity
         if recipe.noiseAnalysis != nil, let index = items.firstIndex(where: { $0.current.id == recipe.id }) {
@@ -437,8 +474,9 @@ final class EditorModel: ObservableObject {
             draft?.noiseAnalysis = nil
             persist(index)
         }
+        let analyze = analyzeSource
         let work = Task.detached(priority: .utility) {
-            try await SourceNoiseAnalysis.analyze(url: url, recipe: recipe, identity: identity)
+            try await analyze(url, recipe, identity)
         }
         analysisTask = work
         Task {
@@ -447,7 +485,7 @@ final class EditorModel: ObservableObject {
             }
             do {
                 let result = try await work.value
-                guard analysisRevision == revision, selectedID == recipe.id,
+                guard result.identity == identity, analysisRevision == revision, selectedID == recipe.id,
                       let index = items.firstIndex(where: { $0.current.id == recipe.id }),
                       let activeDraft = draft,
                       let draftIdentity = try? SourceNoiseAnalysis.identity(recipe: activeDraft, url: url),
@@ -475,9 +513,13 @@ final class EditorModel: ObservableObject {
 
     func refresh() {
         guard let recipe = draft else { return }
+        renderingRevision += 1
+        let revision = renderingRevision
         let url = URL(fileURLWithPath: recipe.sourcePath)
         guard FileManager.default.fileExists(atPath: url.path) else {
+            previewTask?.cancel()
             image = nil
+            player?.pause()
             player = nil
             error = "Source is missing: \(url.lastPathComponent). Relink it to continue."
             return
@@ -486,8 +528,6 @@ final class EditorModel: ObservableObject {
         if showingOriginal { renderRecipe.color = ColorState(); renderRecipe.masks = []; renderRecipe.detail = TechnicalDetail() }
         if cropEditing { renderRecipe.geometry = Geometry(); renderRecipe.outputFrame = nil }
         else if let exportPreviewFrame { renderRecipe.outputFrame = exportPreviewFrame }
-        renderingRevision += 1
-        let revision = renderingRevision
         if recipe.kind == .photo {
             player = nil
             if previewSourcePath != url.path {
@@ -524,7 +564,13 @@ final class EditorModel: ObservableObject {
                                                                              selectedMaskID: overlayID, previewMaxPixelSize: 1920)
                         guard revision == renderingRevision else { return }
                         existingItem.videoComposition = composition
-                        if let end = recipe.videoTrim.endSeconds { existingItem.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 600) }
+                        existingItem.forwardPlaybackEndTime = recipe.videoTrim.endSeconds.map {
+                            CMTime(seconds: $0, preferredTimescale: 600)
+                        } ?? .invalid
+                        let current = existingItem.currentTime().seconds
+                        if current < recipe.videoTrim.startSeconds || current >= (recipe.videoTrim.endSeconds ?? duration) {
+                            await player?.seek(to: CMTime(seconds: recipe.videoTrim.startSeconds, preferredTimescale: 600))
+                        }
                         return
                     }
                     let item = try await MediaIO.videoItem(url: url, recipe: renderRecipe, selectedMaskID: overlayID)
@@ -545,6 +591,7 @@ final class EditorModel: ObservableObject {
                     let seek = position.seconds < start || position.seconds >= end
                         ? CMTime(seconds: start, preferredTimescale: 600) : position
                     await next.seek(to: seek)
+                    guard revision == renderingRevision, player === next else { return }
                     if wasPlaying { next.play() }
                 } catch { if revision == renderingRevision { self.error = error.localizedDescription } }
             }
