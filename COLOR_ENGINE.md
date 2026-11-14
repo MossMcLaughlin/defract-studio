@@ -22,27 +22,35 @@ All Easy parameters start at neutral. Each Easy component derives from its absol
 
 ## Current source-aware Easy calibration
 
-TASK 05 uses one pure mapping into existing engine parameters. All four controls have zero contribution at zero. For a bounded magnitude `u = |coordinate|/100`, strength is `s = u(1.6 − 0.6u)`. Its nonzero initial slope makes small moves useful, and its upper slope softens the endpoint. Recovery and Visibility accept only the positive side. Non-finite coordinates contribute zero. These coefficients remain provisional visual choices.
+TASK 07 strengthens the single current pre-release mapping into existing parameters. Mapping marker 3 and renderer 6 remain unchanged; no historical calibration branch or migration is added. Stored evaluated contributions remain until edited; recreate experimental projects when comparing the entire new look. Original media is never rewritten. Coefficients are provisional creative choices, not camera calibration.
 
-Water uses normalized blue/aqua/green proportions `b/a/g` and compatible scene confidence `c` directly, avoiding the previous second smoothstep attenuation of weak evidence. Positive contributions are `s` times the following values.
+Every contribution is zero at zero. Bounded magnitude `u = |coordinate|/100` uses `s = u(1.6 − 0.6u)`, preserving the useful initial slope and softer endpoint. Recovery/Visibility accept only positive coordinates. Non-finite coordinates contribute zero. Scene adaptation declines known HLG/PQ evidence; this does not add HDR support.
 
-| Parameter | Full-scale expression |
-|---|---:|
-| Green Hue | `70 c (g + 0.75 a)` |
-| Aqua Hue | `24 + 42 c (a + 0.6 g) − 18 c b` |
-| Green Saturation | `−10 c g` |
-| Aqua Saturation | `−3 − 7 c a` |
-| Blue Saturation | `7 c b` |
-| Aqua Luminance | `3 + 6 c a` |
-| Blue Luminance | `2` |
+Water separates whole-source cool-cast evidence from smooth-water localization. Let `w = clamp(warmPixelFraction/0.25)`, `k = clamp(redDeficiency/0.65)(1−0.8w)` and `q = 0.2+0.8k`. Missing scene evidence uses `k=0.35`. This bounded artistic cast response does not certify water or inflate its confidence. Normalized water proportions `b/a/g` and localization confidence `c` retain the existing estimator values; missing/invalid water evidence gives `c=0`.
 
-Negative Water has zero hue rotation, Aqua Saturation `−s(18+6ca)`, Blue Saturation `−s(24+4cb)`, Aqua Luminance `3s` and Blue Luminance `5s`. Unknown/unsupported water evidence sets `c=0`, retaining bounded aqua shaping without a Green Hue contribution. Water adds no white balance. HSL cannot semantically separate a subject sharing water hues.
+The following endpoint contributions are multiplied by `s`.
 
-Recovery support combines warm-channel confidence, usable red fraction, red deficiency and an already-warm foreground penalty. Missing evidence uses support 0.25. Absent red signal or already warm subjects reduce selective warm gain toward zero. Supported endpoints contribute up to Temperature 8, Tint 3, Red/Orange Saturation 28/32, Yellow Saturation 8, Red/Orange Luminance 3/4 and global Saturation 4, multiplied by support and `s`. Vibrance spans 6–26 before the warmth penalty. This is artistic amplification of available RGB signal.
+| Parameter | Positive Water | Negative Water |
+|---|---:|---:|
+| Temperature | `−q(26+8cg)` | `0` |
+| Tint | `q(6−22cb+20cg)` | `q(8+8cg)` |
+| Saturation / Vibrance | `6q / 16q` | `−18q / −20q` |
+| Green Hue | `12k+76c(g+0.6a)` | `0` |
+| Aqua Hue | `40+36c(a+0.6g)−28cb` | `0` |
+| Blue Hue | `−14k−20cb` | `0` |
+| Green Saturation | `−8k−18cg` | `0` |
+| Aqua Saturation | `−8−12ca` | `−42−12k−8ca` |
+| Blue Saturation | `q(14−10cb)` | `−50−14k−4cb` |
+| Aqua Luminance | `5+6ca` | `4+2k` |
+| Blue Luminance | `4+3cb` | `7+2k` |
 
-Positive Light uses p95 and working-space highlight risk to restrain exposure and compress highlights, and p50/noise to moderate dark-scene shadows. Exposure endpoint is approximately 0.37–1.1 EV depending on evidence, Shadows at most 24, Highlights −18 to −50, Contrast 3, all scaled by `s`. Negative Light uses Exposure −1.4 EV, Shadows −12, Highlights −6 and Blacks −5 at full scale. It preserves continuous signed darkening.
+The mixer normalizes overlapping Gaussian band weights, diluting isolated coefficients. Positive Water's Blue Hue contribution counters the broad Aqua band's blue shoulder; its negative coefficient prevents violet drift. Low-confidence negative Water retains global/targeted chroma reduction and tint. It does not reverse hue or warm the source: positive Temperature alone activated the existing spatial Auto-protection pass despite net chroma reduction, a measured cost avoided by this choice. Above-water/warm sources receive smaller global contributions through `q`; HSL still affects matching foreground hues. No semantic subject separation is claimed.
 
-Visibility emphasizes Contrast 10–14 and Clarity at most 28, with noise restraint, Blacks −3 to −5 and Highlights −4, scaled by `s`. Easy Dehaze is at most `20s × water confidence`, further reduced by tonal spread and noise. Missing water evidence gives no Easy Dehaze. The existing renderer additionally gates Dehaze with its separate robust water-color estimate. Ambiguous veiling-light color can therefore decline Dehaze even with useful hue observations. No extra spatial operator is introduced.
+Recovery support is `r = deficiency × sqrt(clamp(usableRedFraction/0.35)) × (0.25+0.75×warmConfidence) × (1−0.85w) × (1−0.35n)`, with the existing noise-risk scalar `n`. Missing scene evidence uses support 0.3 before noise restraint. Warm confidence already includes usable-red/noise penalties, so the former product was overly suppressive. Available-red zero still gives exactly zero warm WB/HSL amplification. Endpoint Temperature/Tint are `80r/32r`, Saturation `6r`, Vibrance `(6+30r)(1−0.75w)`, Red/Orange/Yellow Saturation `70r/80r/26r`, Yellow Hue `−12r`, Red/Orange Luminance `6r/8r`, Aqua/Blue Saturation `−8r/−12r`. These selective reductions keep recovery's global vibrance from chiefly enriching blue water. This amplifies existing RGB signal, without reconstructing absent red.
+
+Positive Light keeps p95/highlight-risk/p50/noise guards. With existing normalized bright-tail `h`, darkness `d`, highlight-risk `f` and noise-risk `n`, endpoint Exposure is `(1.4−0.55h)(1−0.25d)(1−0.35f)` EV, Shadows `32(1−0.5d)(1−0.65n)`, Highlights `−22−24h−12f`, Contrast `5`, Whites `6(1−h)(1−f)`. Negative endpoints are Exposure −1.8 EV, Shadows −18, Highlights −8 and Blacks −7. The continuous signed curve is unchanged.
+
+Visibility endpoint Contrast is `26−8c×lowContrast`, Blacks `−7+3n`, Highlights −7 and Clarity `36(1−0.6n)`. Dehaze stays exactly `20c(0.35+0.65×lowContrast)(1−0.65n)`. The renderer's separate veiling-color gate still applies. Stronger separation comes mainly from the existing pointwise tone curve and bounded Clarity, with no new spatial operator or increased Dehaze ceiling.
 
 Each evaluated control contribution is persisted and updated only when that coordinate changes or its contribution is first initialized. Base is their sum, effective is clamped base plus independent Advanced delta. Gesture-start observations stay frozen. Analysis completion, playback and reopen preserve evaluated values. Reset Easy clears all four contributions and retains manual deltas. Source/trim evidence is used only on intentional calibration, outside frame callbacks.
 
@@ -72,8 +80,8 @@ Precise photographic look is **provisional** and should be tested against suppli
 
 Initial sliders, saved as integers:
 
-1. **Water Color**: `−100 ... +100`, neutral `0`. **Asymmetric**: negative = “Deepen Blue / reduce excess cyan” (never deliberately add green); positive = selective green→aqua and aqua→blue shaping, restrained green desaturation and blue emphasis. UI labels at endpoints and a centered neutral tick. This is *not* Blue↔Green symmetric white balance.
-2. **Color Recovery**: `0 ... 100`, neutral `0`, mild red/orange/yellow + vibrance/saturation recovery; preserve sand/skin where possible; don't amplify clipped/noisy red data excessively.
+1. **Water Color**: `−100 ... +100`, neutral `0`. **Asymmetric**: negative = soften excess blue/cyan intensity while retaining blue (never deliberately add green); positive = selective green→aqua and aqua→blue shaping, restrained green desaturation and blue emphasis. UI labels at endpoints and a centered neutral tick. This is *not* Blue↔Green symmetric white balance.
+2. **Color Recovery**: `0 ... 100`, neutral `0`, signal-aware red/orange/yellow + white balance/vibrance recovery; preserve sand/skin where possible; don't amplify clipped/noisy red data excessively.
 3. **Light**: `−100 ... +100`, neutral `0`, negative for darker, more subject-focused background; positive to brighten dark exposure while lifting shadows and protecting highlights.
 4. **Visibility**: `0 ... 100`, neutral `0`; contrast/black-level adjustment plus source-aware Clarity and restrained Dehaze. Its coefficients are defined above.
 

@@ -2,6 +2,14 @@
 
 `EditorApp.xcodeproj` has one macOS app target (`EditorApp/`), one portable framework (`EditorCore/`), and one XCTest target (`EditorTests/`). `EditorApp/App.swift` is the entry point. The target is macOS 15+ on Apple Silicon. Local Debug builds are unsandboxed and need no external package; sandboxed distribution would require security-scoped source bookmarks, signing, and further testing.
 
+## Stronger Easy calibration (TASK 07, 2026-11-14)
+
+Only the pure mapping in `Recipe.swift` changes. Source analysis, cached contributions, Task 06 gesture/render-evidence freezing, masks, UI, renderer/shaders and export algorithms are reused. `COLOR_ENGINE.md` records the current equations. Water uses bounded whole-source red-deficiency/warmth evidence for its global response and preserves localization confidence solely for additional targeting. This keeps shallow textured blue footage adjustable without reclassifying it as confidently localized water. Recovery softens compounded confidence attenuation while guarding absent-red and already-warm subjects. Light/Visibility are stronger; the Dehaze mapping is unchanged.
+
+Measured investigation rejected warm Temperature on negative Water: the existing Auto-protection stress calculation counted that warm gain and enabled a spatial protection pass even while global/HSL chroma was reduced. Negative Water now uses chroma/tint softening without Temperature amplification. Positive Water counter-steers the Aqua band's overlapping blue shoulder to avoid violet drift. No Auto-protection policy or pixel operator was changed to obtain these results.
+
+Task-specific comparison/diagnostic probes belong outside production tests. Keep `.handoff/current/` minimal after each verified task: incorporate lasting findings here and in the existing verification report, keep the active task/master specification, and remove obsolete task-specific helpers rather than archiving them. The maintained suite owns source-analysis, native artifact, calibration, asynchronous workflow and decoded-export regressions.
+
 ## Current workflow reliability (TASK 06, 2026-11-07)
 
 `EditorModel` finishes the active gesture before selection changes, Save, transition confirmation, Undo or Redo. Repeated gesture starts retain the first snapshot. Interrupted drags commit once, including mask/geometry edits. Selection clears the previous preview/player after capturing playback intent, and a delayed initial seek checks its preview revision again before resuming playback. Missing references invalidate queued previews. Existing video items reset an absent Out limit to `CMTime.invalid` and seek into an updated trim when needed.

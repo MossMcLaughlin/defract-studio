@@ -120,6 +120,11 @@ public enum WaterColorCalibration {
         guard coordinate.isFinite, coordinate != 0 else { return AdjustmentVector() }
         let amount = EasyMapping.amount(coordinate)
         var steering = 0.0, blue = 0.0, aqua = 0.0, green = 0.0
+        // Cast evidence is independent of identifying a smooth water region.
+        let warm = EasyMapping.scene(observations)?.warm
+        let warmth = EasyMapping.unit((warm?.warmPixelFraction ?? 0) / 0.25)
+        let cast = warm.map { EasyMapping.unit($0.redDeficiency / 0.65) * (1 - 0.8 * warmth) } ?? 0.35
+        let global = 0.2 + 0.8 * cast
         if observations?.source?.dynamicRange != .hlg, observations?.source?.dynamicRange != .pq,
            let water = observations?.scene?.water,
            [water.confidence, water.blue, water.aqua, water.green].allSatisfy({ $0.isFinite && $0 >= 0 && $0 <= 1 }) {
@@ -131,20 +136,30 @@ public enum WaterColorCalibration {
         }
         var result = AdjustmentVector()
         if coordinate > 0 {
-            // Partial water evidence is useful without certifying the entire scene as water.
-            result[.greenHue] = amount * 70 * steering * (green + 0.75 * aqua)
-            result[.aquaHue] = amount * (24 + 42 * steering * (aqua + 0.6 * green) - 18 * steering * blue)
-            result[.greenSaturation] = -amount * 10 * steering * green
-            result[.aquaSaturation] = -amount * (3 + 7 * steering * aqua)
-            result[.blueSaturation] = amount * 7 * steering * blue
-            result[.aquaLuminance] = amount * (3 + 6 * steering * aqua)
-            result[.blueLuminance] = 2 * amount
+            // A perceptible base remains when localization is uncertain; only extra steering uses it.
+            result[.temperature] = -amount * global * (26 + 8 * steering * green)
+            result[.tint] = amount * global * (6 - 22 * steering * blue + 20 * steering * green)
+            result[.saturation] = amount * 6 * global
+            result[.vibrance] = amount * 16 * global
+            result[.greenHue] = amount * (12 * cast + 76 * steering * (green + 0.6 * aqua))
+            result[.aquaHue] = amount * (40 + 36 * steering * (aqua + 0.6 * green) - 28 * steering * blue)
+            // Broad aqua selection overlaps blue. Counter-steer its blue shoulder away from violet.
+            result[.blueHue] = -amount * (14 * cast + 20 * steering * blue)
+            result[.greenSaturation] = -amount * (8 * cast + 18 * steering * green)
+            result[.aquaSaturation] = -amount * (8 + 12 * steering * aqua)
+            result[.blueSaturation] = amount * global * (14 - 10 * steering * blue)
+            result[.aquaLuminance] = amount * (5 + 6 * steering * aqua)
+            result[.blueLuminance] = amount * (4 + 3 * steering * blue)
         } else {
-            // Softening has no hue rotation: negative Water Color cannot reverse blue into green.
-            result[.aquaSaturation] = -amount * (18 + 6 * steering * aqua)
-            result[.blueSaturation] = -amount * (24 + 4 * steering * blue)
-            result[.aquaLuminance] = 3 * amount
-            result[.blueLuminance] = 5 * amount
+            // Softening reduces existing chroma without inverse mixer hue rotation.
+            // Chroma reduction needs no warm-channel amplification or new Auto-protection demand.
+            result[.tint] = amount * global * (8 + 8 * steering * green)
+            result[.saturation] = -amount * 18 * global
+            result[.vibrance] = -amount * 20 * global
+            result[.aquaSaturation] = -amount * (42 + 12 * cast + 8 * steering * aqua)
+            result[.blueSaturation] = -amount * (50 + 14 * cast + 4 * steering * blue)
+            result[.aquaLuminance] = amount * (4 + 2 * cast)
+            result[.blueLuminance] = amount * (7 + 2 * cast)
         }
         return result
     }
@@ -161,7 +176,7 @@ public enum EasyMapping {
         return u * (1.6 - 0.6 * u)
     }
 
-    private static func scene(_ observations: SourceObservations?) -> SceneAnalysis? {
+    fileprivate static func scene(_ observations: SourceObservations?) -> SceneAnalysis? {
         guard observations?.source?.dynamicRange != .hlg,
               observations?.source?.dynamicRange != .pq else { return nil }
         return observations?.scene
@@ -175,22 +190,29 @@ public enum EasyMapping {
     static func recovery(_ coordinate: Double, observations: SourceObservations?) -> AdjustmentVector {
         guard coordinate.isFinite, coordinate > 0 else { return AdjustmentVector() }
         let strength = amount(coordinate)
-        var support = 0.25, warmth = 0.0
+        var support = 0.3, warmth = 0.0
         if let warm = scene(observations)?.warm {
             warmth = unit(warm.warmPixelFraction / 0.25)
-            support = unit(warm.confidence) * unit(warm.usableRedFraction / 0.4)
-                * unit(warm.redDeficiency) * (1 - 0.8 * warmth)
+            // Confidence already includes usable-red and noise penalties. Soften their
+            // compounded attenuation, retaining an explicit zero for absent red signal.
+            let available = sqrt(unit(warm.usableRedFraction / 0.35))
+            support = unit(warm.redDeficiency) * available * (0.25 + 0.75 * unit(warm.confidence))
+                * (1 - 0.85 * warmth)
         }
+        support *= 1 - 0.35 * noiseRisk(observations)
         var result = AdjustmentVector()
-        result[.temperature] = strength * 8 * support
-        result[.tint] = strength * 3 * support
-        result[.saturation] = strength * 4 * support
-        result[.vibrance] = strength * (6 + 20 * support) * (1 - 0.7 * warmth)
-        result[.redSaturation] = strength * 28 * support
-        result[.orangeSaturation] = strength * 32 * support
-        result[.yellowSaturation] = strength * 8 * support
-        result[.redLuminance] = strength * 3 * support
-        result[.orangeLuminance] = strength * 4 * support
+        result[.temperature] = strength * 80 * support
+        result[.tint] = strength * 32 * support
+        result[.saturation] = strength * 6 * support
+        result[.vibrance] = strength * (6 + 30 * support) * (1 - 0.75 * warmth)
+        result[.redSaturation] = strength * 70 * support
+        result[.orangeSaturation] = strength * 80 * support
+        result[.yellowSaturation] = strength * 26 * support
+        result[.yellowHue] = -strength * 12 * support
+        result[.redLuminance] = strength * 6 * support
+        result[.orangeLuminance] = strength * 8 * support
+        result[.aquaSaturation] = -strength * 8 * support
+        result[.blueSaturation] = -strength * 12 * support
         return result
     }
 
@@ -204,15 +226,16 @@ public enum EasyMapping {
             let darkness = confidence * (1 - sqrt(unit((tone?.p50 ?? 0.12) / 0.12)))
             let highlights = confidence * unit(tone?.highlightRiskFraction ?? 0)
             let bright = confidence * unit(((tone?.p95 ?? 0.3) - 0.3) / 0.5)
-            result[.exposure] = strength * (1.1 - 0.35 * bright) * (1 - 0.25 * darkness) * (1 - 0.35 * highlights)
-            result[.shadows] = strength * 24 * (1 - 0.5 * darkness) * (1 - 0.65 * noiseRisk(observations))
-            result[.highlights] = -strength * (18 + 20 * bright + 12 * highlights)
-            result[.contrast] = strength * 3
+            result[.exposure] = strength * (1.4 - 0.55 * bright) * (1 - 0.25 * darkness) * (1 - 0.35 * highlights)
+            result[.shadows] = strength * 32 * (1 - 0.5 * darkness) * (1 - 0.65 * noiseRisk(observations))
+            result[.highlights] = -strength * (22 + 24 * bright + 12 * highlights)
+            result[.contrast] = strength * 5
+            result[.whites] = strength * 6 * (1 - bright) * (1 - highlights)
         } else {
-            result[.exposure] = -strength * 1.4
-            result[.shadows] = -strength * 12
-            result[.highlights] = -strength * 6
-            result[.blacks] = -strength * 5
+            result[.exposure] = -strength * 1.8
+            result[.shadows] = -strength * 18
+            result[.highlights] = -strength * 8
+            result[.blacks] = -strength * 7
         }
         return result
     }
@@ -226,10 +249,10 @@ public enum EasyMapping {
         let lowContrast = unit((0.55 - spread) / 0.45) * unit(profile?.tone.confidence ?? 0)
         let risk = noiseRisk(observations)
         var result = AdjustmentVector()
-        result[.contrast] = strength * (14 - 4 * water * lowContrast)
-        result[.blacks] = -strength * (5 - 2 * risk)
-        result[.highlights] = -strength * 4
-        result[.clarity] = strength * 28 * (1 - 0.55 * risk)
+        result[.contrast] = strength * (26 - 8 * water * lowContrast)
+        result[.blacks] = -strength * (7 - 3 * risk)
+        result[.highlights] = -strength * 7
+        result[.clarity] = strength * 36 * (1 - 0.6 * risk)
         result[.dehaze] = strength * 20 * water * (0.35 + 0.65 * lowContrast) * (1 - 0.65 * risk)
         return result
     }

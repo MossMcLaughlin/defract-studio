@@ -7,6 +7,67 @@ import AppKit
 import EditorCore
 
 final class MediaIntegrationTests: XCTestCase {
+    func testShallowWaterSignedResponseAndDecodedExport() async throws {
+        for path in ["photos/B663700C-50E6-4C26-B95F-25C7E5F271E9.JPG", "videos/GX011176.MP4"] {
+            let url = fixtures.appendingPathComponent("test_media/" + path)
+            let hash = try checksum(url)
+            var recipe = try await workflowRecipe(path)
+            if recipe.kind == .video {
+                recipe.videoTrim.startSeconds = 0.2; recipe.videoTrim.endSeconds = 1.2
+                recipe.outputFrame = OutputFrame(width: 540, height: 960, mode: .fit)
+            }
+            let identity = try SourceNoiseAnalysis.identity(recipe: recipe, url: url)
+            recipe.noiseAnalysis = try await SourceNoiseAnalysis.analyze(url: url, recipe: recipe, identity: identity)
+            let observations = SourceObservations(recipe: recipe)
+            if recipe.kind == .video { XCTAssertLessThan(observations.scene?.water?.confidence ?? 1, 0.03) }
+            let profile = recipe.noiseAnalysis
+            func frame(_ grade: EditRecipe) async throws -> CGImage {
+                if grade.kind == .photo { return try MediaIO.photoPreviewCGImage(url: url, recipe: grade, maxPixelSize: 320) }
+                let item = try await MediaIO.videoItem(url: url, recipe: grade)
+                let g = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                g.appliesPreferredTrackTransform = true; g.videoComposition = item.videoComposition
+                g.maximumSize = CGSize(width: 320, height: 320)
+                g.requestedTimeToleranceBefore = .zero; g.requestedTimeToleranceAfter = .zero
+                return try await g.image(at: CMTime(seconds: 0.5, preferredTimescale: 600)).image
+            }
+            let neutral = try await frame(recipe)
+            var lastDifference = 0.0
+            for coordinate in [-20.0, -40, -60, 40, 70] {
+                recipe.color.setEasy({ $0.waterColor = coordinate }, observations: observations)
+                let image = try await frame(recipe)
+                let difference = meanRGBDifference(neutral, image)
+                print("TASK07_SHALLOW \(recipe.kind) W\(coordinate) mean_rgb_difference=\(difference)")
+                // This catches an inert/very weak mapping; it is not an aesthetic score.
+                XCTAssertGreaterThan(difference, coordinate < 0 ? 0.006 : 0.003)
+                if coordinate < 0 { XCTAssertGreaterThan(difference, lastDifference); lastDifference = difference }
+                XCTAssertEqual(recipe.noiseAnalysis, profile)
+            }
+            recipe.color.setEasy({ $0.waterColor = -40 }, observations: observations)
+            let expected = try await frame(recipe)
+            let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + (recipe.kind == .photo ? ".png" : ".mp4"))
+            defer { try? FileManager.default.removeItem(at: output) }
+            let decoded: CGImage
+            if recipe.kind == .photo {
+                try MediaIO.exportPhoto(url: url, to: output, recipe: recipe, format: .png)
+                decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(try XCTUnwrap(CGImageSourceCreateWithURL(output as CFURL, nil)), 0, nil))
+            } else {
+                try await MediaIO.exportVideo(url: url, to: output, recipe: recipe)
+                let asset = AVURLAsset(url: output)
+                let audio = try await asset.loadTracks(withMediaType: .audio)
+                XCTAssertFalse(audio.isEmpty)
+                let g = AVAssetImageGenerator(asset: asset)
+                g.appliesPreferredTrackTransform = true; g.maximumSize = CGSize(width: 320, height: 320)
+                g.requestedTimeToleranceBefore = .zero; g.requestedTimeToleranceAfter = .zero
+                decoded = try await g.image(at: CMTime(seconds: 0.3, preferredTimescale: 600)).image
+            }
+            let difference = meanRGBDifference(expected, decoded)
+            print("TASK07_SHALLOW_EXPORT \(recipe.kind) mean_rgb_difference=\(difference)")
+            XCTAssertLessThan(difference, 0.05)
+            XCTAssertGreaterThan(decoded.height, decoded.width)
+            XCTAssertEqual(try checksum(url), hash)
+        }
+    }
+
     @MainActor func testWorkflowVideoMetadataDuringTrimWaitsForCommit() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

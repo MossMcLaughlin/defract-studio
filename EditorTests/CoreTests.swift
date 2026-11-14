@@ -4,6 +4,87 @@ import AppKit
 import EditorCore
 
 final class CoreTests: XCTestCase {
+    func testLowConfidenceWaterRetainsSignedResponseAndSmoothEditing() throws {
+        let rgb: (Float, Float, Float) = (0.03, 0.16, 0.35)
+        var recipe = EditRecipe(sourcePath: "/blue", kind: .photo)
+        var analysis = NoiseAnalysis(identity: NoiseAnalysisIdentity(recipe: recipe, fileSize: 1, modificationTime: 1),
+                                     chromaSigma: 0.01, luminanceSigma: 0.01, confidence: 1, validTiles: 12, frameCount: 1)
+        analysis.scene = scene { _, _ in rgb }
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(analysis)) as? [String: Any])
+        var profile = try XCTUnwrap(object["scene"] as? [String: Any])
+        var water = try XCTUnwrap(profile["water"] as? [String: Any])
+        let source = CIImage(color: try XCTUnwrap(CIColor(red: CGFloat(rgb.0), green: CGFloat(rgb.1), blue: CGFloat(rgb.2), colorSpace: linearSpace)))
+            .cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+        let neutral = floatPixels(RenderPlan(recipe: recipe).grade(source))
+        for confidence in [0.0, 0.002, 0.8] {
+            water["confidence"] = confidence; profile["water"] = water; object["scene"] = profile
+            recipe.noiseAnalysis = try JSONDecoder().decode(NoiseAnalysis.self, from: JSONSerialization.data(withJSONObject: object))
+            let observations = SourceObservations(recipe: recipe)
+            var lastDifference = 0.0
+            for coordinate in [-20.0, -40, -60] {
+                recipe.color.setEasy({ $0.waterColor = coordinate }, observations: observations)
+                let demand = NoiseProtection.demand(adjustment: recipe.color.effective, detail: recipe.detail, analysis: recipe.noiseAnalysis)
+                XCTAssertEqual(demand.color, 0); XCTAssertEqual(demand.luminance, 0)
+                let pixels = floatPixels(RenderPlan(recipe: recipe).grade(source))
+                let difference = (0..<3).reduce(0.0) { $0 + Double(abs(pixels[$1] - neutral[$1])) } / 3
+                XCTAssertGreaterThan(difference, max(0.005, lastDifference))
+                XCTAssertGreaterThan(pixels[2], pixels[1]); XCTAssertGreaterThan(pixels[1], pixels[0])
+                lastDifference = difference
+            }
+            for coordinate in [-0.01, 0.0, 0.01, 25, 70, 100] {
+                recipe.color.setEasy({ $0.waterColor = coordinate }, observations: observations)
+                let pixels = floatPixels(RenderPlan(recipe: recipe).grade(source))
+                XCTAssertTrue(pixels.allSatisfy(\.isFinite))
+                if abs(coordinate) <= 0.01 {
+                    for c in 0..<3 { XCTAssertEqual(pixels[c], neutral[c], accuracy: 0.001) }
+                } else {
+                    XCTAssertGreaterThan(pixels[2], pixels[1]); XCTAssertGreaterThan(pixels[1], pixels[0])
+                }
+            }
+        }
+    }
+
+    func testRecoveryDoesNotInventRedOrOverdriveNoisySignal() throws {
+        func recipe(_ r: Float, sigma: Double) -> EditRecipe {
+            var recipe = EditRecipe(sourcePath: "/red", kind: .photo)
+            var analysis = NoiseAnalysis(identity: NoiseAnalysisIdentity(recipe: recipe, fileSize: 1, modificationTime: 1),
+                                         chromaSigma: sigma, luminanceSigma: sigma, confidence: 1, validTiles: 12, frameCount: 1)
+            analysis.scene = scene { _, _ in (r, 0.16, 0.3) }
+            recipe.noiseAnalysis = analysis
+            recipe.color.setEasy({ $0.colorRecovery = 100 }, observations: SourceObservations(recipe: recipe))
+            return recipe
+        }
+        let absent = recipe(0, sigma: 0.002), available = recipe(0.04, sigma: 0.002), noisy = recipe(0.04, sigma: 0.02)
+        for p in [Parameter.temperature, .tint, .redSaturation, .orangeSaturation] {
+            XCTAssertEqual(absent.color.base[p], 0)
+            XCTAssertGreaterThan(available.color.base[p], noisy.color.base[p])
+            XCTAssertGreaterThan(noisy.color.base[p], 0)
+        }
+        let missing = CIImage(color: try XCTUnwrap(CIColor(red: 0, green: 0.16, blue: 0.3, colorSpace: linearSpace)))
+            .cropped(to: CGRect(x: 0, y: 0, width: 8, height: 8))
+        let pixels = floatPixels(RenderPlan(recipe: absent).grade(missing))
+        XCTAssertLessThan(pixels[0], 0.001)
+        XCTAssertTrue(pixels.allSatisfy(\.isFinite))
+        XCTAssertGreaterThan(available.color.base[.temperature], 20)
+        var weak = recipe(0.002, sigma: 0.02)
+        var input = [Float](repeating: 1, count: 64 * 64 * 4)
+        for i in 0..<(64 * 64) {
+            input[i * 4] = 0.002 + 0.0005 * sin(Float(i))
+            input[i * 4 + 1] = 0.16; input[i * 4 + 2] = 0.3
+        }
+        let image = CIImage(bitmapData: input.withUnsafeBytes { Data($0) }, bytesPerRow: 64 * 16,
+                            size: CGSize(width: 64, height: 64), format: .RGBAf, colorSpace: linearSpace)
+        let recovered = floatPixels(RenderPlan(recipe: weak).grade(image))
+        weak.color.resetEasy()
+        let baseline = floatPixels(RenderPlan(recipe: weak).grade(image))
+        func redRange(_ pixels: [Float]) -> Float {
+            let red = stride(from: 0, to: pixels.count, by: 4).map { pixels[$0] }
+            return red.max()! - red.min()!
+        }
+        XCTAssertTrue(recovered.allSatisfy { $0.isFinite && $0 >= 0 && $0 <= 1.001 })
+        XCTAssertLessThanOrEqual(redRange(recovered), redRange(baseline) * 2 + 0.0001)
+    }
+
     func testAdaptiveEasyHueRampAlphaAndPhotoVideoSemantics() throws {
         let width = 512, height = 64
         var pixels = [Float](repeating: 0, count: width * height * 4)
@@ -139,7 +220,7 @@ final class CoreTests: XCTestCase {
             let vector = WaterColorCalibration.evaluate(Double(coordinate), observations: observations)
             for parameter in Parameter.allCases {
                 XCTAssertTrue(vector[parameter].isFinite)
-                XCTAssertLessThan(abs(vector[parameter] - previous[parameter]), 1)
+                XCTAssertLessThan(abs(vector[parameter] - previous[parameter]), 1.2)
             }
             if coordinate < 0 { XCTAssertEqual(vector[.aquaHue], 0); XCTAssertEqual(vector[.greenHue], 0) }
             previous = vector
@@ -922,7 +1003,8 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(RenderPlan(recipe: legacy).version, 1)
         XCTAssertEqual(legacy.color.underwaterMappingVersion, 3)
         legacy.color.setEasy { $0.visibility = 100 }
-        XCTAssertEqual(legacy.color.effective[.contrast], 14)
+        var visibility = EasySettings(); visibility.visibility = 100
+        XCTAssertEqual(legacy.color.effective, EasyMapping.evaluate(visibility))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = ProjectStore(directory: folder)
@@ -994,8 +1076,8 @@ final class CoreTests: XCTestCase {
         let delta = 15 - initial[.temperature]
         XCTAssertEqual(state.manualDelta[.temperature], delta)
         state.setEasy { $0.waterColor = 100 }
-        XCTAssertEqual(state.base[.temperature], initial[.temperature])
-        XCTAssertEqual(state.effective[.temperature], 15)
+        XCTAssertEqual(state.manualDelta[.temperature], delta)
+        XCTAssertEqual(state.effective[.temperature], state.base[.temperature] + delta)
         XCTAssertEqual(state.effective[.redSaturation], initial[.redSaturation])
         let reopened = try JSONDecoder().decode(ColorState.self, from: JSONEncoder().encode(state))
         XCTAssertEqual(reopened, state)

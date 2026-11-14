@@ -1,8 +1,58 @@
 # Project verification and status
 
-Last updated 2026-11-07. Current TASK 06 results supersede earlier workflow notes.
+Last updated 2026-11-14. Current TASK 07 calibration supersedes earlier Easy coefficient notes.
 
-## Adaptive Easy TASK 06
+## Adaptive Easy TASK 07
+
+Baseline `0c2e16f`. Strengthened the single current Easy mapping, reusing Task 06 state reliability. Changed only calibration and focused tests; no new shader, source-analysis pass, UI, migration or renderer version. Exact equations are in `COLOR_ENGINE.md`.
+
+### Verified results
+
+Release build succeeded. The maintained full suite passed **86 tests, 0 failures, 0 skips**, in **94.3 s** (46 core, 40 media). Logs are `/tmp/defract-task07/build.log` and `/tmp/defract-task07/full.log`. Three new tests cover zero/low-confidence signed Water, near-zero continuity, absent/noisy-red protection and real shallow photo/video preview/export. Existing delta, masks, undo/reset, frozen pixels, selection/trim/project and native artifact tests pass. Decoded Main10 still contains all four low-bit classes; orientation, audio and Rec.709 checks pass. Mixed H.264/Main10 sampled preview/export RGB differences are **0.01152 / 0.00316**. The native Clarity+Dehaze drop remains **0.003922** with Sharpening 0/40.
+
+The initial evidence reader missed CRLF rows; an explicit 17-source count fixed that probe. Four old coefficient-dependent tests required current-mapping assertions, including changing Temperature base with a retained Advanced delta. A temporary measurement probe needed a Swift exclusivity fix. One intermediate run compiled before an updated zero-Temperature assertion and failed that obsolete assertion; the final suite includes the corrected source. Temporary probes were removed from the test target. Native AVFoundation diagnostics remain in test logs without test failures; the existing unused-URL/AppIntents build notices are unchanged.
+
+Water weakness came from diluted overlapping mixer bands, no global color contribution and small fallback values. Confidence was not literally zeroing negative Water. Recovery compounded usable-red/confidence penalties already present in the observations. Estimator scores remain unchanged, including shallow GoPro confidence **0.002**. Global cast response and selective chroma now remain useful independently of localization confidence.
+
+Selected evaluated contributions below are prior → current. T/Ti/S/V mean Temperature/Tint/Saturation/Vibrance; HSL values are ordinary engine units.
+
+| Source / coordinate | T / Ti / S / V | Selected HSL |
+|---|---|---|
+| Shallow GX011176, W−40 | `0/0/0/0 → 0/2.81/−6.32/−7.02` | Aqua/Blue Sat `−9.80/−13.06 → −26.49/−31.44` |
+| Green GX011123, W+40 | `0/0/0/0 → −11.92/2.96/2.71/7.22` | Green/Aqua/Blue Hue `4.99/15.98/0 → 9.90/24.12/−6.23` |
+| Deep P8110319, W+70 | `0/0/0/0 → −21.48/−3.95/4.96/13.22` | Aqua/Blue Hue `19.11/0 → 27.34/−19.66` |
+| Hazy P8180561, R40 | `3.01/1.13/1.51/10.80 → 30.12/12.05/2.26/14.56` | Red/Orange Sat `10.55/12.06 → 26.36/30.12` |
+| Yellow P7260075, R70 | `2.70/1.01/1.35/11.71 → 30.45/12.18/2.28/16.38` | Orange Sat `10.81 → 30.45`; Yellow Hue `0 → −4.57` |
+
+Deep sources with zero usable red still receive zero Recovery warm WB/HSL. Flash macro and above-water controls remain restrained. P8110319 Light +50 exposure rises **0.55 → 0.68 EV**. Hazy Visibility 50 Contrast/Clarity rises **8.23/16.28 → 15.16/20.71**, with Dehaze unchanged at **4.43**.
+
+### Visual evidence and limits
+
+All **17 indexed originals** were present and SHA-256 unchanged. Their neutral before/after PNG files are byte-identical. Comparisons share captured linear-float source pixels, source profile, crop/scale and coordinates. Source/analysis snapshots, hashes, complete parameter CSVs, labeled contact sheets, native 512-pixel crops, short decoded exports and reproduction instructions are outside Git at **`/tmp/defract-task07/`**. Start with `comparisons/shallow-video-water.png`, `shallow-photo-water.png`, `green-water.png`, `recovery-reef.png`, `light-visibility.png` and the combined/native sheets. Prior calibration is the captured baseline, not a retained production mapping.
+
+**Negative Water is now visually meaningful on shallow blue media.** It softens blue/cyan without deliberately turning water green. The reef-heavy shallow video is subtler than open-water divers. Additional fixed-profile comparisons at decoded 1.335/4.505/7.708 s preserve the response across the 9.076 s clip. A standalone decoder initially failed under sandbox restrictions, then rendered successfully with native decoder access. Maintained tests measure video RGB changes **0.00951 / 0.01697 / 0.02216** at −20/−40/−60, and photo changes **0.05651 / 0.08456 / 0.10269**. Negative-Water PNG/H.264 preview/export differences are **0.01198 / 0.00922**. These support non-inert behavior, not aesthetic approval.
+
+Inspected contact sheets, native mola/hazy/yellow-subject crops and decoded shallow/Main10 export frames. Positive Water's blue counter-steering corrects the first candidate's violet bias. Recovery is broader/warmer on usable-red sources, while deep/macro controls stay restrained. The yellow scorpionfish remains greenish; no physical yellow reconstruction is claimed. Strong combinations can look intense, emphasize grain, and place saturated water on the SDR gamut boundary. Foreground sharing water hues can still change. No obvious new rectangular step or pronounced halo appeared in inspected images. Owner signoff, sustained playback/shimmer, actual GUI latency and macOS 15 execution remain open.
+
+### Measured costs
+
+Release, M1/16 GiB, macOS 26.5.2/Xcode 26.6. Mapping evaluation averaged **32.65–33.14 → 32.49–32.92 µs** across 10,000 changing four-control evaluations. Counterbalanced pairs use the same source/profile and current renderer, reconstructing baseline effective vectors from captured CSVs. Three warmups and 20 timed renders per phase include GPU readback, excluding decoding/UI. Mixed is W40/R40/L30/V40.
+
+| Render-only workload | Prior → current median ms | Prior → current p95 ms |
+|---|---:|---:|
+| P8110319 mixed, 900 px | 8.20 → 8.54 | 8.40 → 8.61 |
+| P8110319 mixed, 1800 px | 21.76 → 22.48 | 27.19 → 27.37 |
+| P8110319 W−40, 1800 px | 6.93 → 6.98 | 7.14 → 7.17 |
+| Main10 mixed, 1080×1920 | 6.45 → 6.60 | 7.18 → 7.14 |
+| Main10 W+40, 1080×1920 | 7.12 → 8.38 | 7.64 → 8.48 |
+
+A rejected warm negative-Water candidate activated existing spatial Auto protection, raising the 1800-pixel isolated workload **7.23 → 15.23 ms**. Removing its warm amplification restored the bypass, now covered by a regression assertion. Stronger positive WB retains a measured **~1.3 ms** isolated video cost. No new rendering operator or per-frame analysis was added. One-second 540×960 H.264 exports measured **1.07/0.87 s** for prior/current shallow W−40 and **2.94/2.64 s** for green W+40; current mixed Main10 took **3.87 s**. These short sequential observations establish no export speedup or displayed-FPS guarantee. Wider preview variance and decode cost remain for the separate performance phase.
+
+### Handoff cleanup and next review
+
+Reviewed all 26 old Swift probes/helpers and their dependencies. Their lasting diagnostics are in canonical notes, and required source-analysis, calibration, native artifact, workflow and export coverage is in the maintained suite. Removed those obsolete Task 01–06 files from ignored `.handoff/current/`; retained `TASK.md` and the Adaptive Easy master specification. No archive, production/test deletion, original-media change or project removal. Keep future handoffs minimal after verified consolidation. **Stop after Task 07 for owner color review**; no subject enhancement or broad engine optimization was begun.
+
+## Prior Adaptive Easy TASK 06
 
 Baseline `53fc752`. Completed current-workflow hardening with the existing analysis/recipe infrastructure. Calibration coefficients, shaders, UI, sampling policy, renderer/mapping versions and the project envelope version stay unchanged.
 
@@ -86,7 +136,7 @@ Water uses partial evidence and asymmetric negative softening. Recovery protects
 
 All 17 sources were analyzed/compared with SHA-256 unchanged across each run. Their neutral PNGs are byte-identical. P7310233 was used as present, without replacement or modification.
 
-Evidence is `/tmp/defract-task05-comparisons/`, with a media manifest and labeled before-above/current-below sheets. Single sliders use +40/+70, combinations W40/R40/L30/V40 and W70/R70/L50/V70, negative W−60/L−40. Video pairs share a decoded source frame. Native PNGs, recipes and decoded videos are in `/tmp/defract-task05-before/` and `/tmp/defract-task05-after/`. Candidate overlays in `/tmp/defract-task05-confidence/` mark accepted samples red and texture rejections yellow. Reproduction probes remain ignored in `.handoff/current/`.
+Evidence is `/tmp/defract-task05-comparisons/`, with a media manifest and labeled before-above/current-below sheets. Single sliders use +40/+70, combinations W40/R40/L30/V40 and W70/R70/L50/V70, negative W−60/L−40. Video pairs share a decoded source frame. Native PNGs, recipes and decoded videos are in `/tmp/defract-task05-before/` and `/tmp/defract-task05-after/`. Candidate overlays in `/tmp/defract-task05-confidence/` mark accepted samples red and texture rejections yellow. Obsolete reproduction probes were removed in TASK 07 after preserving findings and maintained regression coverage.
 
 Inspected sheets across all 17 sources, native artifact pairs, five native subject crops, water gradients and decoded video frames. Light/Visibility are stronger, flash/deep Recovery stays restrained, and negative Water retains blue. The yellow fish remains greenish. Grain persists and strong combinations can emphasize it. No obvious new rectangle, hue seam or pronounced halo appeared. GUI interaction and sustained shimmer remain untested.
 
@@ -125,7 +175,7 @@ Release before/after probes on the same M1/16 GiB / macOS 26.5.2 / Xcode 26.6 us
 | GoPro analysis first / repeat | 591.74 / 478.80 | 642.07 / 498.52 |
 | Added scene CPU, median / p95 | — | 0.398 / 0.416 |
 
-The single paired repeated analysis increased 3.43 ms (~5.2%) for photo and 19.72 ms (~4.1%) for video; this is not a statistically established regression or speedup. The isolated CPU probe used a 768×1024 all-water synthetic overview, three warmups/30 samples, and 6144 bounded sample positions; it excludes decode/readback and does not establish total UI or playback latency. No rendering optimization or preview quality reduction was made. Temporary methods are retained in ignored `.handoff/current/TASK03_DIAGNOSTICS.swift` and removed from the test target; logs `/tmp/defract-task03-{before,after,cpu}.log` retain exact results.
+The single paired repeated analysis increased 3.43 ms (~5.2%) for photo and 19.72 ms (~4.1%) for video; this is not a statistically established regression or speedup. The isolated CPU probe used a 768×1024 all-water synthetic overview, three warmups/30 samples, and 6144 bounded sample positions; it excludes decode/readback and does not establish total UI or playback latency. No rendering optimization or preview quality reduction was made. Temporary methods were removed from the test target and, after consolidation, the handoff in TASK 07; logs `/tmp/defract-task03-{before,after,cpu}.log` retain exact results.
 
 Actual source observations (blue/aqua/green are proportions of qualifying candidates, not whole-image semantic labels):
 
@@ -152,7 +202,7 @@ xcodebuild test -project EditorApp.xcodeproj -scheme EditorApp -configuration Re
 
 The initial six focused tests passed; final regression coverage includes: legacy/unknown descriptor decode and observation persistence, compatible identity despite capture enrichment, technical/source/trim rejection, unchanged graded pixels, tagged/absent photo camera/exposure evidence (including exclusion of GPS/serial fields), real 8-/10-bit SDR descriptors, real analysis bitmap precision, legacy project snapshot reuse over slider changes, and cancellation across selection/project switches. A synthetic filename advertising HERO12/10-bit/HDR did not create camera/HDR evidence. Video camera/exposure remain unknown; real untagged video and HDR/Log/RAW compatibility are not newly verified. No GUI automation was required/performed. The existing Clarity+Dehaze artifact remains open and its TASK 01 fixed crop gate is unchanged.
 
-Matched temporary Release probe on the same M1/16 GiB, macOS 26.5.2/Xcode 26.6: first metadata photo/video **4.34/13.70 ms** versus TASK 01 **5.24/15.71**; photo analysis first/repeated **101.20/66.39 ms** versus **112.40/67.98**; GoPro **607.43/491.87 ms** versus **636.99/488.88**. Both runs used P8110319 and GX011247, existing source/trim defaults and identical sampling, two direct analyses each in a fresh test process. Repeats recompute, not snapshot-cache hits. OS caches/load were uncontrolled: no material slowdown appeared in this small sample and no speedup is claimed. Analyzed GoPro CGImages reported **16-bit component storage**, independently of **10-bit tagged source/SDR transfer**; photos leave analysis bitmap depth unknown. Temporary timing method is retained in ignored `.handoff/current/TASK02_COST_PROBE.swift` and removed from the test target.
+Matched temporary Release probe on the same M1/16 GiB, macOS 26.5.2/Xcode 26.6: first metadata photo/video **4.34/13.70 ms** versus TASK 01 **5.24/15.71**; photo analysis first/repeated **101.20/66.39 ms** versus **112.40/67.98**; GoPro **607.43/491.87 ms** versus **636.99/488.88**. Both runs used P8110319 and GX011247, existing source/trim defaults and identical sampling, two direct analyses each in a fresh test process. Repeats recompute, not snapshot-cache hits. OS caches/load were uncontrolled: no material slowdown appeared in this small sample and no speedup is claimed. Analyzed GoPro CGImages reported **16-bit component storage**, independently of **10-bit tagged source/SDR transfer**; photos leave analysis bitmap depth unknown. The temporary timing method was removed from the test target and cleared from the handoff in TASK 07 after preserving these findings.
 
 Final Release build **succeeded**; the complete suite passed **62 tests, 0 failures, 0 skips** in **69.2 s**. The prior neutral Main10 temporary-MP4 removal failure did **not** recur. Historical render references, photo/GoPro exports, decoded Main10 color/precision, orientation/audio, project persistence and source-hash checks passed. No overall GUI/perceptual improvement is claimed for this internal contract task. Logs: `/tmp/defract-task02-build.log`, `/tmp/defract-task02-full.log`, `/tmp/defract-task02-focused.log`, `/tmp/defract-task02-cost.log`.
 
@@ -165,7 +215,7 @@ xcodebuild test -project EditorApp.xcodeproj -scheme EditorApp -configuration Re
 
 **Adaptive Easy TASK 01 (2026-11-04), baseline HEAD `7ddf989`, initially clean:** architecture reconciliation and measurement only; no app/core changes; the existing legacy-migration test now uses a fixed timestamp so exact JSON recipe equality is deterministic. Read the updated TASK 01 and master specification after the stale handoff was replaced. The reusable architecture and recommended TASK 02 boundary are in `DEV_NOTES.md`. Release build **succeeded**. The final full suite ran **58 tests: 57 passed, 1 failed, 0 skipped** in **66.0 s**. `testV6NeutralMain10DecodedColorAgainstSource` reported Cocoa error 4 / POSIX ENOENT while removing its temporary MP4. Its focused rerun plus the stabilized legacy test passed **2/2**; decoded neutral source/export difference was **0.003537**. The temporary-file failure did not repeat, and its cause remains unresolved. The full suite is not claimed green. An earlier full run failed only exact Date equality in the legacy fixture; a standalone millisecond-JSON round-trip probe reproduced sub-microsecond differences in 483/1000 samples (max 0.000000358 s), motivating the fixed timestamp while retaining full recipe equality. The restored local `image.png` alpha export test ran and passed with no skip.
 
-Measurements used Apple M1 / MacBookPro17,1 / 16 GiB, macOS 26.5.2 (25F84), Xcode 26.6 (17F113), Release, shared existing CIContexts. Temporary probe code is retained in ignored `.handoff/current/TASK01_BASELINE_PROBE.swift` for review: insert its single method inside `MediaIntegrationTests`, run `-only-testing:EditorTests/MediaIntegrationTests/testAdaptiveTask01Probe`, then restore that file. This probe does not instantiate editor state or write user projects/settings. Logs and image/video artifacts are under `/tmp/defract-task01-*` and `/tmp/defract-task01-results/`; no generated media is committed.
+Measurements used Apple M1 / MacBookPro17,1 / 16 GiB, macOS 26.5.2 (25F84), Xcode 26.6 (17F113), Release, shared existing CIContexts. The temporary baseline probe did not instantiate editor state or write user projects/settings. TASK 07 cleared it after consolidating these findings and maintaining the required regressions in the normal suite. Logs and image/video artifacts are under `/tmp/defract-task01-*` and `/tmp/defract-task01-results/`; no generated media is committed.
 
 | Measurement | Actual result | Method / limit |
 |---|---|---|
@@ -182,7 +232,7 @@ Typical video grade is Water 50/Recovery 40/Exposure +0.25; Visibility adds 50. 
 
 Existing render-only smoke re-run (1080×1920, two warmups/six samples, RGBA8 CGImage synchronization) measured v3 7.06/7.34 ms, v4 active Auto 25.08/25.35, v6 moderate grade with fixed positive Auto evidence 30.29/31.07, Visibility 41.05/51.86, demanding 61.93/145.45 median/max. Those six-sample maxima are weak p95 estimates with a large outlier; they do not establish a reliable tail distribution. Also, the existing labels `v6_neutral_output` and `v6_no_analysis_output` are misleading: the former retains a moderate color grade, and the latter retains Clarity 60 from preceding cases. Do not use either as a true zero-recipe benchmark. The separate photo probe above constructs a real neutral recipe; future render benchmarks should use independent recipes. No rendering change is justified merely by these noisy timings.
 
-**Quality gate: still failing.** Export original `P8110319.JPG` (SHA-256 `ae79f0c6e0397a239d32600d4dee956a2630b1aef374c3afb2bb9ef46845ab5f`) at native 1536×2048 to PNG, renderer 6/mapping 2, source analysis snapshot, Easy Visibility 50/Recovery 40, other Easy zero, Sharpening 40. This produces Clarity 8/Dehaze 10. Compare a fixed top-left pixel crop **x=0, y=1800, width=480, height=248** in the decoded PNG against otherwise identical variants with Clarity zero, Dehaze zero, and both zero. Full images and crops were actually inspected: combined shows the dark rectangular steps, isolated operators do not; renderer 5 reproduces them. The ignored `TASK01_CROPS.swift` script extracts this exact region. This fixed-region side-by-side is the regression gate; no invented scalar threshold or root-cause claim is made. A version-compatible fix is required before stronger Visibility/TASK 05, preferably as a separate focused task. Do not bypass the defect by changing old recipes or merely hiding it at preview size.
+**Quality gate: still failing.** Export original `P8110319.JPG` (SHA-256 `ae79f0c6e0397a239d32600d4dee956a2630b1aef374c3afb2bb9ef46845ab5f`) at native 1536×2048 to PNG, renderer 6/mapping 2, source analysis snapshot, Easy Visibility 50/Recovery 40, other Easy zero, Sharpening 40. This produces Clarity 8/Dehaze 10. Compare a fixed top-left pixel crop **x=0, y=1800, width=480, height=248** in the decoded PNG against otherwise identical variants with Clarity zero, Dehaze zero, and both zero. Full images and crops were actually inspected: combined shows the dark rectangular steps, isolated operators do not; renderer 5 reproduces them. TASK 07 removed the obsolete extraction script; `testClarityDehazeFullResolutionExportHasNoRectangularDrop` maintains this native-region regression. This fixed-region side-by-side is the regression gate; no invented scalar threshold or root-cause claim is made. A version-compatible fix is required before stronger Visibility/TASK 05, preferably as a separate focused task. Do not bypass the defect by changing old recipes or merely hiding it at preview size.
 
 The initial three focused Release tests passed (render timing, real Main10 grade/export, sRGB/dither); Main10 preview/export sampled mean RGB difference was **0.00502** with orientation/audio/source hash checks. The transient pipeline probe passed, including unchanged photo/video hashes. The final suite covers historical recipes, neutral/dither math, mask/state persistence and decoded SDR output. Automated correctness does not establish subjective color utility. No additional media were needed; `/Users/moss/Pictures/defract_test_media/defract_test_1` is an authorized future coverage pool, not inspected or validated in this task.
 
