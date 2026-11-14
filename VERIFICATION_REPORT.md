@@ -1,8 +1,67 @@
 # Project verification and status
 
-Last updated 2026-11-14. Current TASK 07 calibration supersedes earlier Easy coefficient notes.
+Last updated 2026-11-14. ENGINE 01 is the current audit baseline; TASK 07 remains the current Easy calibration.
 
-## Adaptive Easy TASK 07
+## ENGINE 01 — audit baseline
+
+Baseline `134fe29`. **No production optimization, color math, Easy coefficients, UI, persistence or project changes.** The actual shared pipeline is mapped in `DEV_NOTES.md`. Release (`-O`), Apple M1/16 GiB, macOS 26.5.2 (25F84), Xcode 26.6 (17F113).
+
+### Build, evidence and method
+
+Release build succeeded. The full maintained suite passed **86 tests, 0 failures, 0 skips**, in **76.6 s**. Logs: `/tmp/defract-engine01/{build,regression}.log`. Xcode later pruned its rolling xcresult; all 86 passed case records remain in the complete log. The native artifact test retained its **0.003922** maximum sampled blue drop with Sharpening 0/40. H.264/Main10 preview-export sampled differences remain **0.01152 / 0.00316**; decoded Main10 retains all four low-bit classes, Rec.709, audio and upright geometry. Transient audit probes passed after a syntax fix, CSV naming correction and playback setup correction (graded variants must adopt ready analysis instead of inheriting the import fallback flag); one bounded trace intentionally killed its test process at the 15-second limit, not a regression failure. Maintained test source was restored byte-for-byte afterward.
+
+Six indexed originals were present and SHA-256 unchanged: P8110319, P8180561, P8170533, P9010603, GX011123 and GX011247. Exact profiles/interpretation/effective recipes and ordered masks are in `*-recipes.json`; source hashes, extents, raw/summary CSVs, one reusable probe, three sheets, native crops, fixed artifact PNG and four one-second decoded-video references are under **`/tmp/defract-engine01/`**. See its `REPRODUCE.md`. Handoff remains only `TASK.md` and the active master plan.
+
+Neutral truly has zero grade/masks/sharpening/manual noise, Auto off and no render analysis. Moderate is current W40/R40/L30/V40 with saved evaluations. Demanding adds Clarity 60, Dehaze 50, manual Color/Luminance Noise 60/25 and Sharpening 60. Singles isolate color, protection, Clarity 40, Dehaze 30 and Sharpening 40. Mask cases have one/three ordered radial/linear/inverse gradients, local Exposure 0.25/Aqua Hue 10, with separate local Clarity 20 cases. Diagnostic output is RGBA8/sRGB, working RGBAh; fixed video dither index 15 and 8/10-bit target amplitudes are recorded. Actual video delivery/export uses the production Rec.709 path. Source Main10 is **10-bit Rec.709 SDR**; its generated analysis CGImage storage was 16-bit, not proof of additional source precision.
+
+### Costs that were measured
+
+Standard batches use three warmups and 20 samples; p95 is nearest rank. Native completed-render smoke uses eight samples (median/range only), first-load/export observations one, analysis two. OS disk caches/background load were uncontrolled. Available disk briefly fell near 0.1 GiB, later >4 GiB; audit-generated large PNGs were compacted without touching user files. Treat tail/first-load results as this machine's observations, not guarantees.
+
+| P811 photo path | 900 px median / p95 ms | 1800 px median / p95 ms |
+|---|---:|---:|
+| Neutral preview adapter, source-cache hit | 1.42 / 1.49 | 6.42 / 9.82 |
+| Moderate adapter, source-cache hit | 7.52 / 9.77 | 27.05 / 46.84 |
+| Demanding adapter, source-cache hit | 8.36 / 9.48 | 26.14 / 28.67 |
+
+Moderate thumbnail-cache misses took **23.9/71.8 ms** at 900/1800 (one each). Hot graph construction was ~0.01–0.23 ms; changing tone/mixer tables measured **0.14/0.75 ms median** over 100 samples. These are CPU/adapter measurements, not onscreen latency.
+
+A key correction: repeated fixed inputs reused CI spatial intermediates, hiding actual work. In counterbalanced waited-bitmap diagnostics at 1800 px, cached Clarity reported one pass/~1.17 ms kernel time; disabling only diagnostic intermediate caching exposed **20 passes/~6.96 ms**. This is not a proposed production setting.
+
+| Waited diagnostic graph | Wall median / p95 ms | CI kernel median ms | CI passes |
+|---|---:|---:|---:|
+| P811 moderate, 1800, uncached | 21.17 / 23.29 | 16.38 | 26 |
+| P811 three local Clarity masks, 1800, uncached | 33.77 / 34.59 | 27.41 | 62 |
+| Main10 moderate, 1080×1920, uncached | 36.78 / 40.15 | 13.56 | 25 |
+| Main10 demanding, 1080×1920, uncached | 44.12 / 46.79 | 19.81 | 30 |
+
+Isolated P811 protection/dehaze/sharpening kernel medians were **7.34/5.01/4.59 ms**, including their diagnostic output conversion, versus neutral **1.74 ms**. CI counts include conversions/tiling/cache effects, not one hardware pass per Swift filter. The CGImage-backed video diagnostic includes upload/conversion/readback costs that do not describe AVFoundation's buffer-backed playback route.
+
+Native 2988×5312 Main10 default CGImage creation misleadingly took ~0.2–0.5 ms. Explicit immediate creation instead measured **52/145/197 ms** for neutral/moderate/demanding; waited uncached bitmap kernel times were **8.9/83.1/138.6 ms**, with 4/96/116 CI passes. Native sample requested 0.5 s and decoded actual 0.467133 s. No FPS is inferred from these numbers.
+
+Native PNG exports took **0.164/0.194/0.189 s** for P811 neutral/moderate/demanding; 12 MP hazy/macro observations were **0.71–1.01 s**. One-second 540×960 8-bit H.264 exports took **0.75/4.87 s** neutral/moderate, HEVC Main10 **0.47/8.70 s**. They grade native source before resize. These include decode/render/encode/validation; no encoder-only attribution or speedup claim.
+
+### Responsiveness, playback and memory
+
+**Confirmed photo preview starvation during continuous input.** Forty changes at 10/40 ms periods delivered **zero previews during motion** for both moderate and demanding grades. Final 900-pixel publication arrived **54–84 ms after the last event**; release-to-1800 took **28–38 ms**. Final pixels matched the intended latest recipe (sampled difference zero). The source restarts a 35 ms sleep on every event and rejects superseded renders. Faster GPU work alone cannot remove this scheduling behavior. These are model-publication proxies, not pointer/display measurements.
+
+Final warm composition construction measured ~**1.3–1.5 ms median** (12 per grade); a 30-edit burst took **37–47 ms** to install the final composition. Earlier batches varied up to ~2.8 ms / 60 ms. Photo model delivery was ~83 ms in a process-first sample versus ~16 ms after warmup. First video-player publication varied from **51 ms to 2.35 s** across unmatched process/cache states; full-clip analysis was **1.24–3.54 s**. Trimmed three-frame analyses separately took ~0.69–0.77 s, photo ~48–105 ms. Do not call those per-frame render costs or a regression between matched runs.
+
+Actual AVPlayerItemVideoOutput polling produced 1080×1920 BGRA buffers. Over ~2.5 s, neutral/moderate/demanding yielded **65/66/67 unique display times**, no >1.5-frame PTS gaps, first buffers **77/109/96 ms**. Arrival median/p95 was ~**35–36/37 ms**, with **204–311 ms maximum startup gaps**. Polling/clock stalls and startup are therefore distinct from PTS gaps. Access-log dropped-frame data was nil. No onscreen FPS, true dropped-display count or sustained-playback guarantee was measured.
+
+Sampled process physical footprint reached **1.81 GiB** in the broad native-export batch and ~**555 MiB** in the final analysis-ready workflow run; bounded repeated edit batches settled without demonstrated linear growth. This is not a long-session leak test. The bounded Metal trace recorded ~**2.0 GiB peak allocated Metal resources** under a two-context stress workload, not resident VRAM or ordinary editor usage. CI kernel timings/pass counts and process CPU deltas are retained. Raw CPU stacks did not yield reliable function attribution; GPU occupancy, energy and thermal behavior were not established. Trace timings were excluded from the benchmark tables.
+
+### Quality, priorities and ENGINE 02 recommendation
+
+Inspected the baseline sheets, decoded H.264/Main10 frames, native noisy/detail/water crops, the exact fixed artifact region and a mask-boundary crop. No obvious rectangular recurrence or new hard mask seam appeared. Demanding protection softens macro texture; strong grades emphasize water grain. In P811, any-channel sRGB ceiling fraction was **30.7% neutral → ~49% graded**, with zero all-white pixels; this is a gamut-boundary diagnostic, not proof of lost luminance detail. Parrot highlights already clip in neutral and clip more after grading. Baselines preserve these existing risks for later quality work; no correction or aesthetic approval is claimed. Shimmer, GUI presentation and macOS 15 remain unverified.
+
+1. **Photo scheduling — first recommendation.** Directly reproduced zero live deliveries during motion, despite sub-millisecond scheduling and single-digit-ms interactive adapter times. ENGINE 02 should replace trailing-edge starvation with bounded in-flight/latest-pending photo work, preserving 900/1800 quality, stale/source guards and Task 06 freezing. Validate several intermediate latest-recipe deliveries during a continuous gesture, final pixel equality, source switching/undo/masks and the full suite. No grading or shader changes in that focused scope.
+2. **Spatial graph/protection/local Clarity.** Measured kernel cost and 20–62 uncached passes establish meaningful work. Investigate redundant input/constant-field preparation and the 5×5 protection kernel before changing math; repeated neighboring transfer conversions are a source-level hypothesis, not a traced instruction bottleneck. Guided-filter rewrites carry higher artifact/detail risk. Validate native fixed crops, alpha/ordering and decoded outputs under changing inputs, not only hot repeated frames.
+3. **Video startup/transport/composition lifetime.** Decode, startup variance, memory and discarded composition construction warrant matched profiling. Coalescing may help edit bursts; current measurements do not justify a new renderer, direct-Metal display stack or texture pool. Separate cached source analysis from frame delivery and prove a user-facing benefit before altering this boundary.
+
+**ENGINE 01 stops here.** No ENGINE 02 implementation was started.
+
+## Prior Adaptive Easy TASK 07
 
 Baseline `0c2e16f`. Strengthened the single current Easy mapping, reusing Task 06 state reliability. Changed only calibration and focused tests; no new shader, source-analysis pass, UI, migration or renderer version. Exact equations are in `COLOR_ENGINE.md`.
 
