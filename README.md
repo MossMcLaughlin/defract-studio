@@ -27,7 +27,7 @@ Use **File > New Project** (⌘N) for an empty workspace, **Open Project…** (�
 
 The editor processes SDR media into 8-bit sRGB photos or Rec.709 MP4. The supplied `GX011247.MP4` is 10-bit HEVC Main 10 **SDR**; a new-edit Maximum Quality HEVC export from this source was verified as decoded 10-bit SDR on the development Mac. H.264 remains the compatibility choice. HDR and RAW-specific workflows, multi-clip editing, video subject tracking, and batch export are outside this MVP. Automatic subject selection depends on Apple's Vision result; manual brush selection is always available for photos.
 
-See `VERIFICATION_REPORT.md` for machine-tested results and open checks; `DEV_NOTES.md` for the actual architecture; `PRODUCT_MVP.md`, `UX_SPEC.md`, and `COLOR_ENGINE.md` for approved behavior; and `MEDIA_AND_TESTS.md` for local fixtures. `reference/STYLE_GUIDE_v0.1.md` and `reference/UI_REFERENCE.png` are the visual references.
+See `VERIFICATION_REPORT.md` for ENGINE 01–06 integration results, measured limits and the remaining owner-review checklist; `DEV_NOTES.md` for the actual architecture; `PRODUCT_MVP.md`, `UX_SPEC.md`, and `COLOR_ENGINE.md` for approved behavior; and `MEDIA_AND_TESTS.md` for local fixtures. Technical verification does not replace owner visual signoff or macOS distribution testing. `reference/STYLE_GUIDE_v0.1.md` and `reference/UI_REFERENCE.png` are the visual references.
 
 ## Implementation handoffs
 

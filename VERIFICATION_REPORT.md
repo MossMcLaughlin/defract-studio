@@ -1,6 +1,48 @@
 # Project verification and status
 
-Last updated 2026-11-15. ENGINE 05's focused Clarity noise-gate correction is verified; 96 Release tests pass. Source grain and gamut limits remain. The owner finds playback acceptable and has deferred ENGINE 04.1; the historical output-tap investigation below is not a current release gate.
+Last updated 2026-11-15. ENGINE 01–06 is technically integrated: **pass with explicit owner checks** below. Release build and 96 tests pass. GUI verification was limited by Computer Use timeouts; artistic signoff remains with the owner. ENGINE 04.1 stays deferred.
+
+## ENGINE 06 — final integration and owner review
+
+Verified HEAD `ac8c25f` on Apple M1/16 GiB (MacBookPro17,1), macOS 26.5.2/25F84, Xcode 26.6/17F113, Release. **No production, shader, calibration, project-format, test or Xcode configuration changes were needed.** Existing coverage was reused rather than duplicated. No material new integration defect or supported-path crash was reproduced; this is not aesthetic approval or distribution certification.
+
+**Release build passed; 96 maintained tests passed, 0 failed/skipped, in 82.449 s** (49 core/47 media). Source/analysis freezing, delayed work, legacy/neutral color, tone/HSL continuity, masks/brush/inverse/alpha, Vision subject trials, undo, geometry, missing sources/project lifecycle, export cancellation and codec tests pass. Photo gestures retain **13/39 intermediate publications at 10/40 ms**, bounded work and exact final pixels; video held-build, trim-end, source/project isolation and clock tests pass. The fixed native P811 Clarity+Dehaze crop remains **0.003922** maximum blue drop at Sharpening 0/40; ENGINE 05's noisy-shadow/edge response is unchanged. These are automated results, not mouse-drag/display-FPS observations.
+
+### Combined workflows and output
+
+An isolated, disposable project exercised **three rounds over seven sources (21 visits)**: P8110319, P8180561, P8170533, P7260075, P9010603, GX011123 and GX011247. It used current frozen source evidence, twelve 15 ms Easy updates per visit (including negative Water), persistent Temperature deltas, linear masks, an independent inverse and macro brush, Before/After, Undo/Redo, and Save → New → Open after each round. Final photo pixels equal the intended 1800-pixel adapter output; final installed video compositions equal fresh current-recipe frames. Reopened colors/masks/render-evidence choices match. Native video construction peaks at **one**; unchanged refresh retains the player/item. Initial profiles are pre-analyzed, so this does not measure cold import analysis or GUI control usability.
+
+Fresh exports through **`EditorModel.startExport`**, with current combined edits/masks, were reopened and compared with the saved shared-render recipe:
+
+| Output | Dimensions / format | Elapsed | Decoded mean RGB difference |
+|---|---|---:|---:|
+| P811 native PNG / Maximum | 1536×2048, 8-bit sRGB | 0.475 s | **0**, exact pixels |
+| P817 native JPEG / Maximum | 4000×3000, 8-bit sRGB | 0.734 s | 0.005267 |
+| GX011123 / Instagram | 1080×1920 H.264, Rec.709/audio | 2.746 s | 0.013906 |
+| GX011247 / Maximum | **2988×5312 Main10**, Rec.709/audio | 2.618 s | 0.002174 |
+
+Both requested 0–0.267 s trims decode to **0.266667 s**. Video comparison source/output PTS both equal **0.066733 s**; the reference uses full-source spatial grading and the same output framing. Native Main10 decodes eight frames with **four low-bit classes / 344 sampled unique luma codes**. This verifies actual codes alongside the 10-bit metadata; CGImage storage depth alone is not evidence of source precision. The maintained Main10 check separately retains four classes/118 codes. The independent maintained H.264/Main10 preview-export checks remain **0.0116602 / 0.00315991**. These are different recipes/sizes, not before/after speed or quality claims. No HDR/Log claim.
+
+The ENGINE 05 standalone SIGTRAP did **not** recur in these four normal model exports or the maintained suite. Its original cause is still unconfirmed; the original standalone probe is not certified fixed. All eight selected fixture hashes remain unchanged. Indexed video inputs are 8-/10-bit **HEVC**; H.264 output is covered, but no original H.264 input fixture was present in this subset.
+
+### Quality, cost and GUI boundary
+
+Inspected fresh native export/reference crops and reused the still-current ENGINE 05 deep-water, hazy, macro, yellow, above-water and strong-Clarity comparisons. No new rectangle, hard mask seam or pronounced halo was observed. The modest Clarity correction preserves strong edges; source grain, compression softness, strong blue/cyan gamut boundaries and limited recoverable warm signal remain. This checkpoint intentionally adds no image-quality change. Stills and short clips do not establish universal temporal stability or scientific color calibration.
+
+P811 moderate adapter smoke: one thumbnail miss, three warmups/20 warm materialized samples per size. Warm median/p95 **900: 9.09/10.32 ms; 1800: 25.89/36.11 ms**. Initial thumbnail-miss observations **30.83/80.21 ms** include decode/resample/render with an already-warm CI context. Timing includes an sRGB bitmap draw/readback, not SwiftUI presentation. The editing sequence's sampled footprint reaches **1390 MiB**; end-of-round samples are **801/887/540 MiB**. The same process later reaches **3273 MiB** after native masked-photo export and **2592 MiB** after native Main10 export, including accumulated caches/diagnostics. Native spatial processing remains resource-intensive. No linear-growth finding, long-session leak guarantee, GPU/codec speedup, occupancy/energy or display-FPS claim; export times above are single observations.
+
+Computer Use accessed only a disposable fresh Release editor whose embedded Metal library matches the tested framework. Empty workspace and native Open panel/path selection were observable. Pressing Open then returned **`timeoutReached (-10005)`**; subsequent AX/screenshot calls, canonical-path reconnect and a fresh tool session also timed out. No successful media/inspector screenshot or pointer drag was obtained. The process remained alive; a one-second thread sample found the main thread idle in the application event loop, not blocked rendering. This does not establish an app freeze or a specific missing permission. No broader access was requested. **GUI import completion, live slider appearance, zoom, masks, play/edit and GUI export/persistence flows remain unverified in this pass.**
+
+Evidence: `/tmp/defract-engine06/` contains logs/xcresult, source/recipe manifest, one native integration probe, the disposable `Integrated.defractproject`, timing/decoded-quality CSVs, ten labeled comparison sheets/crops and four fresh exports. Six review images reuse ENGINE 05 evidence with identical current code/source hashes; fresh `comparison_*.png` pairs are **shared reference versus decoded export**, not a new creative A/B. `REPRODUCE.md` identifies commands, recipes and boundaries. Disk remained ~26 GiB free. No instrumentation, source media, generated export or new permanent report is committed; handoff stays minimal.
+
+### Owner review checklist and next decision
+
+1. **Photo interaction:** import deep/hazy/macro photos; drag each Easy slider continuously for 20–30 seconds, including negative Water. Confirm intermediate feedback and correct final settle; switch to Advanced, add a delta, return to Easy, change its base, and check Undo/Redo, Before/After and Reset. Inspect supplied native crops: editor zoom is Fit-relative and enlarges the capped preview, not a full-source 100% rerender.
+2. **Selections/detail:** test a gradient and Subject or manual Brush, refine/invert and toggle overlay off; check independent local/global edits and crop alignment. Review strong Clarity grain versus faint texture, yellow/reef colors and the exact P811 artifact crop at Sharpening 0/40. Approve the look separately from these numerical checks.
+3. **Ordinary GoPro workflow:** play/pause, grade, seek/trim, rotate/crop and use a static gradient; export/reopen H.264 and Maximum HEVC, listen for audio continuity and inspect motion/gradients. ENGINE 04.1's special transport investigation remains deferred.
+4. **Project/UI:** Save → New → Open a disposable mixed project and verify selected source, masks and values; check dirty Close/Quit → Cancel/Save. Complete the GUI export-sheet/preset check. No need to move originals for a missing-source test; maintained lifecycle coverage already checks it.
+
+**Decision:** color-engine work is technically integrated, with owner interaction/visual signoff outstanding. Before public release, verify the advertised macOS 15 runtime and chosen distribution/signing flow (security-scoped access if sandboxed), plus the supported input/device/fallback matrix. Native-export memory and longer editing sessions warrant ordinary release QA. Formal displayed FPS is unmeasured, not a new automatic gate; HDR/Log/RAW are explicit product exclusions. **Stop after ENGINE 06 for owner review; no further phase or algorithm work is authorized automatically.**
 
 ## ENGINE 05 — color quality, fidelity and output precision
 

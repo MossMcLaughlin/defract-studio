@@ -2,6 +2,12 @@
 
 `EditorApp.xcodeproj` has one macOS app target (`EditorApp/`), one portable framework (`EditorCore/`), and one XCTest target (`EditorTests/`). `EditorApp/App.swift` is the entry point. The target is macOS 15+ on Apple Silicon. Local Debug builds are unsandboxed and need no external package; sandboxed distribution would require security-scoped source bookmarks, signing, and further testing.
 
+## Final engine integration (ENGINE 06, 2026-11-15)
+
+ENGINE 01–05 production code is unchanged at the ENGINE 06 integration gate. Release's 96 maintained tests plus a disposable mixed-source/model/export sequence pass; the status, native precision evidence and outstanding owner checks are in `VERIFICATION_REPORT.md`. No second renderer, migration, temporary production instrumentation or additional benchmark framework was introduced. ENGINE 04.1 remains owner-deferred. Technical integration is distinct from owner visual approval and macOS 15/distribution certification.
+
+Photo UI zoom is Fit-relative over the 900/1800-pixel preview; it does not request full-source rendering at a nominal 100% zoom. Judge native texture/Sharpening from exported source-resolution crops as well as the preview. Short-session cache samples can fall after source switching while native masked-photo/video exports still have high transient memory cost; do not equate either observation with a long-session leak guarantee. Keep materialized adapter cost, model delivery, decoded output and actual screen presentation separate. GUI tools timing out do not justify a renderer change without a reproduced application defect.
+
 ## Clarity noise-domain correction (ENGINE 05, 2026-11-15)
 
 Only `VisibilityV5.metal` changes production behavior: positive Clarity propagates the existing encoded-sRGB luminance-noise proxy approximately into its log2-detail domain at the current luminance. The gate retains its original lower bound and transition and caps the derived floor at 0.25 stops. Negative Clarity and zero/missing sigma retain the previous expression. No new guide, spatial pass, texture, source analysis, readback, cache, renderer branch or per-frame state is introduced. Global/local Clarity share this code. `COLOR_ENGINE.md` gives the formula and the explicit pre-release v5/v6 appearance policy; stored calibration, recipe values and project format are unchanged.
