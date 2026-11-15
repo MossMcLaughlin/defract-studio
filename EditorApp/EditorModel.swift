@@ -43,15 +43,24 @@ final class EditorModel: ObservableObject {
     private let store: ProjectStore
     private let analyzeSource: @Sendable (URL, EditRecipe, NoiseAnalysisIdentity) async throws -> NoiseAnalysis
     private let renderPhoto: @Sendable (URL, EditRecipe, UUID?, Int) throws -> CGImage
+    private let makeVideoItem: @MainActor (URL, EditRecipe, UUID?) async throws -> AVPlayerItem
+    private let makeVideoComposition: @MainActor (AVURLAsset, EditRecipe, UUID?) async throws -> AVVideoComposition
     private var renderingRevision = 0
     private var gestureStart: EditRecipe?
     private var previewTask: Task<Void, Never>?
     private var photoPreviewTimer: Task<Void, Never>?
-    private var pendingPhotoPreview: PhotoPreviewRequest?
-    private var latestPhotoPreview: PhotoPreviewRequest?
+    private var pendingPhotoPreview: PreviewRequest?
+    private var latestPhotoPreview: PreviewRequest?
     private var photoPreviewGeneration = 0
-    private var photoGesture = 0
+    private var previewGesture = 0
     private var lastPhotoPreviewStart: ContinuousClock.Instant?
+    private var videoPreviewTask: Task<Void, Never>?
+    private var videoPreviewTimer: Task<Void, Never>?
+    private var pendingVideoPreview: VideoPreviewRequest?
+    private var latestVideoPreview: VideoPreviewRequest?
+    private var installedVideoPreview: PreviewRequest?
+    private var videoPreviewGeneration = 0
+    private var lastVideoPreviewStart: ContinuousClock.Instant?
     private var subjectTask: Task<Data, Error>?
     private var exportTask: Task<Void, Never>?
     private var photoExportTask: Task<Void, Error>?
@@ -69,9 +78,17 @@ final class EditorModel: ObservableObject {
          },
          renderPhoto: @escaping @Sendable (URL, EditRecipe, UUID?, Int) throws -> CGImage = {
              try MediaIO.photoPreviewCGImage(url: $0, recipe: $1, selectedMaskID: $2, maxPixelSize: $3)
+         },
+         makeVideoItem: @escaping @MainActor (URL, EditRecipe, UUID?) async throws -> AVPlayerItem = {
+             try await MediaIO.videoItem(url: $0, recipe: $1, selectedMaskID: $2)
+         },
+         makeVideoComposition: @escaping @MainActor (AVURLAsset, EditRecipe, UUID?) async throws -> AVVideoComposition = {
+             try await MediaIO.videoComposition(asset: $0, recipe: $1, selectedMaskID: $2, previewMaxPixelSize: 1920)
          }) {
         self.analyzeSource = analyzeSource
         self.renderPhoto = renderPhoto
+        self.makeVideoItem = makeVideoItem
+        self.makeVideoComposition = makeVideoComposition
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.store = store ?? ProjectStore(directory: support.appendingPathComponent("PhotoVideoEditor/Projects"))
         do {
@@ -103,7 +120,7 @@ final class EditorModel: ObservableObject {
         workspaceRevision += 1
         renderingRevision += 1
         cancelAnalysis()
-        cancelPhotoPreview(); subjectTask?.cancel()
+        cancelPhotoPreview(); cancelVideoPreview(); subjectTask?.cancel()
         colorProbeTasks.forEach { $0.cancel() }; colorProbeTasks.removeAll()
         player?.pause(); player = nil; image = nil; draft = nil; items = []
         selectedMaskID = nil; previewSourcePath = nil; sourceSize = .zero
@@ -287,6 +304,7 @@ final class EditorModel: ObservableObject {
         if changedSource {
             cancelAnalysis()
             cancelPhotoPreview()
+            cancelVideoPreview()
         }
         draft = history.current
         selectedMaskID = history.current.masks.first?.id
@@ -303,7 +321,7 @@ final class EditorModel: ObservableObject {
     func toggleCropEditing() { cropEditing.toggle(); refresh() }
 
     func beginGesture() {
-        if gestureStart == nil { gestureStart = draft; photoGesture += 1 }
+        if gestureStart == nil { gestureStart = draft; previewGesture += 1 }
     }
     func setEasy(_ update: (inout EasySettings) -> Void) {
         guard let current = draft, let snapshot = gestureStart ?? draft else { return }
@@ -525,7 +543,7 @@ final class EditorModel: ObservableObject {
         return confirmTransition()
     }
 
-    private struct PhotoPreviewRequest {
+    private struct PreviewRequest {
         var recipe: EditRecipe
         var overlayID: UUID?
         var revision: Int
@@ -539,9 +557,13 @@ final class EditorModel: ObservableObject {
         // Only ordered snapshots of this same active gesture may make intermediate progress.
         // Source, presentation, geometry, mask topology and render-evidence changes invalidate it.
         func continues(_ previous: Self) -> Bool {
-            interactive && previous.interactive && gesture == previous.gesture
-                && workspace == previous.workspace && recipe.id == previous.recipe.id
-                && recipe.sourcePath == previous.recipe.sourcePath
+            interactive && previous.interactive && gesture == previous.gesture && sameContext(previous)
+        }
+
+        private func sameContext(_ previous: Self) -> Bool {
+            workspace == previous.workspace && recipe.id == previous.recipe.id
+                && recipe.sourcePath == previous.recipe.sourcePath && recipe.kind == previous.recipe.kind
+                && recipe.videoTrim == previous.recipe.videoTrim && recipe.videoCodec == previous.recipe.videoCodec
                 && recipe.sourceColor?.analysisInterpretation == previous.recipe.sourceColor?.analysisInterpretation
                 && recipe.rendererVersion == previous.recipe.rendererVersion
                 && recipe.sourceFileSize == previous.recipe.sourceFileSize
@@ -553,6 +575,11 @@ final class EditorModel: ObservableObject {
                 && zip(recipe.masks, previous.recipe.masks).allSatisfy {
                     $0.id == $1.id && $0.kind == $1.kind && $0.enabled == $1.enabled && $0.inverted == $1.inverted
                 }
+        }
+
+        func sameVideoPixels(_ previous: Self) -> Bool {
+            sameContext(previous) && recipe.color.effective == previous.recipe.color.effective
+                && recipe.detail == previous.recipe.detail && recipe.masks == previous.recipe.masks
         }
     }
 
@@ -568,7 +595,7 @@ final class EditorModel: ObservableObject {
         previewTask?.cancel()
     }
 
-    private func enqueuePhotoPreview(_ request: PhotoPreviewRequest) {
+    private func enqueuePhotoPreview(_ request: PreviewRequest) {
         var request = request
         if latestPhotoPreview.map({ !request.continues($0) }) ?? true {
             cancelPhotoPreview()
@@ -609,11 +636,11 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    private func finishPhotoPreview(_ request: PhotoPreviewRequest, result: Result<CGImage, Error>) {
+    private func finishPhotoPreview(_ request: PreviewRequest, result: Result<CGImage, Error>) {
         previewTask = nil
         if let latest = latestPhotoPreview, request.generation == latest.generation,
            request.generation == photoPreviewGeneration,
-           (request.interactive ? gestureStart != nil && request.gesture == photoGesture : request.revision == renderingRevision) {
+           (request.interactive ? gestureStart != nil && request.gesture == previewGesture : request.revision == renderingRevision) {
             switch result {
             case .success(let cg): image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
             case .failure(let failure):
@@ -623,6 +650,116 @@ final class EditorModel: ObservableObject {
         startPhotoPreviewIfNeeded()
     }
 
+    private struct VideoPreviewRequest {
+        var preview: PreviewRequest
+        var wasPlaying: Bool
+        var position: CMTime
+    }
+
+    private func cancelVideoPreview(clearInstalled: Bool = true) {
+        videoPreviewGeneration += 1
+        pendingVideoPreview = nil; latestVideoPreview = nil
+        videoPreviewTimer?.cancel(); videoPreviewTimer = nil
+        lastVideoPreviewStart = nil
+        if clearInstalled { installedVideoPreview = nil }
+        // AVFoundation construction/seek may ignore cancellation. Keep its slot occupied.
+        videoPreviewTask?.cancel()
+    }
+
+    private func enqueueVideoPreview(_ request: VideoPreviewRequest) {
+        var request = request
+        if let previous = latestVideoPreview,
+           !request.preview.continues(previous.preview), !request.preview.sameVideoPixels(previous.preview) {
+            cancelVideoPreview(clearInstalled: false)
+        }
+        request.preview.generation = videoPreviewGeneration
+        latestVideoPreview = request; pendingVideoPreview = request
+        if !request.preview.interactive {
+            videoPreviewTimer?.cancel(); videoPreviewTimer = nil
+        }
+        startVideoPreviewIfNeeded()
+    }
+
+    private func videoPreviewIsCurrent(_ request: PreviewRequest) -> Bool {
+        guard request.generation == videoPreviewGeneration, request.workspace == workspaceRevision,
+              let latest = latestVideoPreview?.preview else { return false }
+        return request.sameVideoPixels(latest) || (request.interactive && gestureStart != nil && request.gesture == previewGesture)
+    }
+
+    private func startVideoPreviewIfNeeded() {
+        guard videoPreviewTask == nil, videoPreviewTimer == nil, let next = pendingVideoPreview else { return }
+        if let installed = installedVideoPreview, player?.currentItem != nil,
+           next.preview.sameVideoPixels(installed) {
+            pendingVideoPreview = nil
+            installedVideoPreview = next.preview
+            return
+        }
+        if next.preview.interactive, let start = lastVideoPreviewStart {
+            let deadline = start.advanced(by: .milliseconds(16))
+            if ContinuousClock.now < deadline {
+                videoPreviewTimer = Task { [weak self] in
+                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                    guard !Task.isCancelled, let self else { return }
+                    self.videoPreviewTimer = nil; self.startVideoPreviewIfNeeded()
+                }
+                return
+            }
+        }
+        pendingVideoPreview = nil; lastVideoPreviewStart = .now
+        videoPreviewTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.videoPreviewTask = nil; self.startVideoPreviewIfNeeded() }
+            do {
+                try Task.checkCancellation()
+                guard self.videoPreviewIsCurrent(next.preview) else { return }
+                try await self.updateVideoPreview(next)
+            } catch {
+                if !(error is CancellationError), next.preview.revision == self.renderingRevision,
+                   self.videoPreviewIsCurrent(next.preview) { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func updateVideoPreview(_ request: VideoPreviewRequest) async throws {
+        let snapshot = request.preview, recipe = snapshot.recipe
+        let url = URL(fileURLWithPath: recipe.sourcePath), asset = AVURLAsset(url: url)
+        let activePlayer = player
+        if previewSourcePath == url.path, let item = activePlayer?.currentItem {
+            let composition = try await makeVideoComposition(asset, recipe, snapshot.overlayID)
+            guard videoPreviewIsCurrent(snapshot), player === activePlayer, player?.currentItem === item else { return }
+            item.videoComposition = composition
+            installedVideoPreview = snapshot
+            let end = recipe.videoTrim.endSeconds.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? .invalid
+            let previousEnd = item.forwardPlaybackEndTime
+            // Reassigning an unchanged invalid end can reset AVPlayer's playback clock.
+            if previousEnd.isValid != end.isValid || (end.isValid && CMTimeCompare(previousEnd, end) != 0) {
+                item.forwardPlaybackEndTime = end
+            }
+            let current = item.currentTime().seconds
+            if current < recipe.videoTrim.startSeconds || current >= (recipe.videoTrim.endSeconds ?? duration) {
+                await activePlayer?.seek(to: CMTime(seconds: recipe.videoTrim.startSeconds, preferredTimescale: 600))
+            }
+            return
+        }
+        let item = try await makeVideoItem(url, recipe, snapshot.overlayID)
+        guard videoPreviewIsCurrent(snapshot) else { return }
+        let assetDuration = try await asset.load(.duration)
+        let track = try await asset.loadTracks(withMediaType: .video).first
+        let size = try await track?.load(.naturalSize) ?? .zero
+        let transform = try await track?.load(.preferredTransform) ?? .identity
+        guard videoPreviewIsCurrent(snapshot) else { return }
+        let next = AVPlayer(playerItem: item)
+        player = next; previewSourcePath = url.path; installedVideoPreview = snapshot
+        duration = assetDuration.seconds.isFinite ? assetDuration.seconds : 0
+        sourceSize = CGRect(origin: .zero, size: size).applying(transform).standardized.size
+        let start = recipe.videoTrim.startSeconds, end = recipe.videoTrim.endSeconds ?? assetDuration.seconds
+        let seek = request.position.seconds < start || request.position.seconds >= end
+            ? CMTime(seconds: start, preferredTimescale: 600) : request.position
+        await next.seek(to: seek)
+        guard videoPreviewIsCurrent(snapshot), player === next else { return }
+        if request.wasPlaying { next.play() }
+    }
+
     func refresh() {
         guard let recipe = draft else { return }
         renderingRevision += 1
@@ -630,6 +767,7 @@ final class EditorModel: ObservableObject {
         let url = URL(fileURLWithPath: recipe.sourcePath)
         guard FileManager.default.fileExists(atPath: url.path) else {
             cancelPhotoPreview()
+            cancelVideoPreview()
             image = nil
             player?.pause()
             player = nil
@@ -641,61 +779,29 @@ final class EditorModel: ObservableObject {
         if cropEditing { renderRecipe.geometry = Geometry(); renderRecipe.outputFrame = nil }
         else if let exportPreviewFrame { renderRecipe.outputFrame = exportPreviewFrame }
         if recipe.kind == .photo {
+            cancelVideoPreview()
             player = nil
             if previewSourcePath != url.path {
                 sourceSize = (try? MediaIO.photoImage(url: url).extent.size) ?? .zero
                 previewSourcePath = url.path
             }
             let overlayID = overlayVisible && maskPanelActive && !cropEditing && !showingOriginal ? selectedMaskID : nil
-            enqueuePhotoPreview(PhotoPreviewRequest(recipe: renderRecipe, overlayID: overlayID,
-                revision: revision, workspace: workspaceRevision, gesture: photoGesture,
+            enqueuePhotoPreview(PreviewRequest(recipe: renderRecipe, overlayID: overlayID,
+                revision: revision, workspace: workspaceRevision, gesture: previewGesture,
                 interactive: gestureStart != nil, original: showingOriginal, cropEditing: cropEditing))
         } else {
             cancelPhotoPreview()
             image = nil
             let overlayID = overlayVisible && maskPanelActive && !cropEditing && !showingOriginal ? selectedMaskID : nil
-            let wasPlaying = player?.rate ?? 0 > 0
-            let position = player?.currentTime() ?? .zero
-            let existingItem = previewSourcePath == url.path ? player?.currentItem : nil
-            Task {
-                do {
-                    let asset = AVURLAsset(url: url)
-                    if let existingItem {
-                        let composition = try await MediaIO.videoComposition(asset: asset, recipe: renderRecipe,
-                                                                             selectedMaskID: overlayID, previewMaxPixelSize: 1920)
-                        guard revision == renderingRevision else { return }
-                        existingItem.videoComposition = composition
-                        existingItem.forwardPlaybackEndTime = recipe.videoTrim.endSeconds.map {
-                            CMTime(seconds: $0, preferredTimescale: 600)
-                        } ?? .invalid
-                        let current = existingItem.currentTime().seconds
-                        if current < recipe.videoTrim.startSeconds || current >= (recipe.videoTrim.endSeconds ?? duration) {
-                            await player?.seek(to: CMTime(seconds: recipe.videoTrim.startSeconds, preferredTimescale: 600))
-                        }
-                        return
-                    }
-                    let item = try await MediaIO.videoItem(url: url, recipe: renderRecipe, selectedMaskID: overlayID)
-                    let assetDuration = try await asset.load(.duration)
-                    let tracks = try await asset.loadTracks(withMediaType: .video)
-                    let track = tracks.first
-                    let naturalSize = try await track?.load(.naturalSize) ?? .zero
-                    let preferredTransform = try await track?.load(.preferredTransform) ?? .identity
-                    let displayedSize = CGRect(origin: .zero, size: naturalSize).applying(preferredTransform).standardized.size
-                    guard revision == renderingRevision else { return }
-                    let next = AVPlayer(playerItem: item)
-                    player = next
-                    previewSourcePath = url.path
-                    duration = assetDuration.seconds.isFinite ? assetDuration.seconds : 0
-                    sourceSize = displayedSize
-                    let start = recipe.videoTrim.startSeconds
-                    let end = recipe.videoTrim.endSeconds ?? assetDuration.seconds
-                    let seek = position.seconds < start || position.seconds >= end
-                        ? CMTime(seconds: start, preferredTimescale: 600) : position
-                    await next.seek(to: seek)
-                    guard revision == renderingRevision, player === next else { return }
-                    if wasPlaying { next.play() }
-                } catch { if revision == renderingRevision { self.error = error.localizedDescription } }
-            }
+            let previous = latestVideoPreview
+            let sameSource = previous?.preview.workspace == workspaceRevision
+                && previous?.preview.recipe.id == recipe.id && previous?.preview.recipe.sourcePath == url.path
+            let playing = player.map { $0.rate > 0 } ?? (sameSource ? previous?.wasPlaying ?? false : false)
+            let position = player?.currentTime() ?? (sameSource ? previous?.position ?? .zero : .zero)
+            enqueueVideoPreview(VideoPreviewRequest(preview: PreviewRequest(recipe: renderRecipe, overlayID: overlayID,
+                revision: revision, workspace: workspaceRevision, gesture: previewGesture,
+                interactive: gestureStart != nil, original: showingOriginal, cropEditing: cropEditing),
+                wasPlaying: playing, position: position))
         }
     }
 

@@ -1832,3 +1832,155 @@ private final class PhotoPreviewRenderProbe: @unchecked Sendable {
         return try MediaIO.photoPreviewCGImage(url: url, recipe: recipe, selectedMaskID: mask, maxPixelSize: size)
     }
 }
+extension MediaIntegrationTests {
+    @MainActor func testVideoPreviewCoalescesStartupAndUsesFinalRecipe() async throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:folder)}
+        let calls=ControlledVideoBuilds();defer{calls.release()}
+        let recipe=try await previewRecipe("videos/GX011247.MP4")
+        let model=EditorModel(store:ProjectStore(directory:folder),makeVideoItem:calls.item,makeVideoComposition:calls.composition)
+        var published=0
+        let observation=model.$player.compactMap{$0}.sink{_ in published += 1};defer{observation.cancel()}
+        calls.holdNext=true;model.items=[EditHistory(recipe)];model.select(recipe.id)
+        try await workflowWait{calls.heldCount==1}
+        model.beginGesture()
+        for i in 0..<40 {model.change{$0.color.setEffective(.exposure,to:Double(i)*0.01)}}
+        model.endGesture()
+        XCTAssertEqual(calls.recipes.count,1);XCTAssertEqual(calls.active,1)
+        calls.release()
+        try await workflowWait{model.player != nil && calls.active==0}
+        XCTAssertEqual(calls.recipes.count,2);XCTAssertEqual(calls.maximumActive,1)
+        XCTAssertEqual(published,1)
+        XCTAssertEqual(calls.recipes.last?.color.effective,model.draft?.color.effective)
+        try await assertVideoPreviewPixels(model)
+        XCTAssertNil(model.error)
+    }
+
+    @MainActor func testVideoPreviewReusesStateAndRejectsHeldTrimAndUndo() async throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:folder)}
+        let calls=ControlledVideoBuilds();defer{calls.release()}
+        var recipe=try await previewRecipe("videos/GX011247.MP4")
+        var mask=EditMask(name:"Local",kind:.radial);mask.adjustment[.exposure]=0.25;recipe.masks=[mask]
+        let model=EditorModel(store:ProjectStore(directory:folder),makeVideoItem:calls.item,makeVideoComposition:calls.composition)
+        model.items=[EditHistory(recipe)];model.select(recipe.id)
+        try await workflowWait{model.player != nil && calls.active==0}
+        let player=try XCTUnwrap(model.player),item=try XCTUnwrap(player.currentItem)
+        defer{player.pause()}
+        let initial=calls.recipes.count
+        model.refresh();model.beginGesture();model.change{_ in};model.endGesture();model.refresh()
+        try await Task.sleep(for:.milliseconds(60));XCTAssertEqual(calls.recipes.count,initial)
+        calls.holdNext=true;model.beginGesture();model.change{$0.color.setEffective(.exposure,to:0.3)}
+        try await workflowWait{calls.heldCount==1}
+        for i in 0..<30 {model.change{$0.color.setEffective(.exposure,to:Double(i)*0.02)}}
+        model.endGesture()
+        model.change{$0.videoTrim.startSeconds=1;$0.videoTrim.endSeconds=1.7}
+        calls.release()
+        try await workflowWait{item.forwardPlaybackEndTime.isValid && abs(item.forwardPlaybackEndTime.seconds-1.7)<0.001 && player.currentTime().seconds>=0.99}
+        XCTAssertTrue(model.player===player);XCTAssertTrue(player.currentItem===item)
+        XCTAssertEqual(calls.recipes.last?.videoTrim,model.draft?.videoTrim)
+        calls.holdNext=true;model.beginGesture();model.updateMask{$0.adjustment[.exposure]=0.7}
+        try await workflowWait{calls.heldCount==2}
+        model.showingOriginal=true;model.refresh();model.undo();calls.release()
+        try await workflowWait{calls.recipes.last?.masks.isEmpty==true && calls.active==0}
+        var original=try XCTUnwrap(model.draft);original.color=ColorState();original.masks=[];original.detail=TechnicalDetail()
+        try await assertVideoPreviewPixels(model,expected:original)
+        model.showingOriginal=false;model.redo()
+        try await workflowWait{calls.recipes.last?.masks.first?.adjustment[.exposure]==0.7 && calls.active==0}
+        try await assertVideoPreviewPixels(model)
+        XCTAssertEqual(calls.maximumActive,1);XCTAssertNil(model.error)
+    }
+
+    @MainActor func testVideoPreviewWorkIsolatedAcrossSourcesAndReopen() async throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:folder)}
+        let calls=ControlledVideoBuilds();defer{calls.release()}
+        let a=try await previewRecipe("videos/GX011123.MP4"),b=try await previewRecipe("videos/GX011247.MP4")
+        let model=EditorModel(store:ProjectStore(directory:folder),makeVideoItem:calls.item,makeVideoComposition:calls.composition)
+        calls.holdNext=true;model.items=[a,b].map(EditHistory.init);model.select(a.id)
+        try await workflowWait{calls.heldCount==1}
+        model.select(b.id);calls.failHeld=true;calls.release()
+        try await workflowWait{model.player?.currentItem != nil && calls.active==0}
+        XCTAssertEqual((model.player?.currentItem?.asset as? AVURLAsset)?.url.path,b.sourcePath)
+        XCTAssertNil(model.error)
+        calls.holdNext=true;model.beginGesture();model.change{$0.color.setEffective(.exposure,to:0.5)}
+        try await workflowWait{calls.heldCount==2}
+        let project=folder.appendingPathComponent("Pending.defractproject")
+        try model.saveProject(to:project);model.newProject();XCTAssertNil(model.player)
+        model.openProject(project);calls.release()
+        try await workflowWait{model.player?.currentItem != nil && calls.active==0}
+        XCTAssertEqual(model.draft?.id,b.id);XCTAssertEqual(model.draft?.color.effective[.exposure],0.5)
+        XCTAssertEqual(calls.maximumActive,1);XCTAssertNil(model.error)
+        try await assertVideoPreviewPixels(model)
+    }
+
+    @MainActor func testVideoColorEditsUpdatePausedFramesAndPreservePlaybackClock() async throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:folder)}
+        let recipe=try await previewRecipe("videos/GX011247.MP4"),model=EditorModel(store:ProjectStore(directory:folder))
+        model.items=[EditHistory(recipe)];model.select(recipe.id)
+        try await workflowWait{model.player?.currentItem?.status == .readyToPlay}
+        let player=try XCTUnwrap(model.player),item=try XCTUnwrap(player.currentItem)
+        defer{player.pause()}
+        let output=AVPlayerItemVideoOutput(pixelBufferAttributes:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA]);item.add(output)
+        await player.seek(to:CMTime(seconds:0.4,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero)
+        func fingerprint()->UInt64? {
+            let time=player.currentTime()
+            guard output.hasNewPixelBuffer(forItemTime:time),let b=output.copyPixelBuffer(forItemTime:time,itemTimeForDisplay:nil) else{return nil}
+            CVPixelBufferLockBaseAddress(b,.readOnly);defer{CVPixelBufferUnlockBaseAddress(b,.readOnly)}
+            guard let address=CVPixelBufferGetBaseAddress(b) else {return nil}
+            let bytes=address.assumingMemoryBound(to:UInt8.self),row=CVPixelBufferGetBytesPerRow(b),w=CVPixelBufferGetWidth(b),h=CVPixelBufferGetHeight(b)
+            var hash:UInt64=1469598103934665603
+            for y in stride(from:0,to:h,by:max(1,h/12)){for x in stride(from:0,to:w,by:max(1,w/12)){hash=(hash ^ UInt64(bytes[y*row+x*4+1])) &* 1099511628211}}
+            return hash
+        }
+        var before:UInt64?
+        try await workflowWait{before=fingerprint();return before != nil}
+        model.change{$0.color.setEffective(.exposure,to:0.5)}
+        try await workflowWait{guard let after=fingerprint() else{return false};return after != before}
+        player.play();try await workflowWait{player.currentTime().seconds>0.43}
+        let start=player.currentTime().seconds
+        model.beginGesture()
+        for i in 0..<12 {model.change{$0.color.setEffective(.exposure,to:0.5+Double(i)*0.01)};try await Task.sleep(for:.milliseconds(35))}
+        model.endGesture();try await Task.sleep(for:.milliseconds(80))
+        XCTAssertGreaterThan(player.currentTime().seconds,start+0.15)
+        XCTAssertEqual(player.rate,1);XCTAssertTrue(model.player===player);XCTAssertTrue(player.currentItem===item)
+        XCTAssertFalse(item.forwardPlaybackEndTime.isValid)
+        player.pause();try await assertVideoPreviewPixels(model);XCTAssertNil(model.error)
+    }
+
+    @MainActor private func assertVideoPreviewPixels(_ model:EditorModel,expected:EditRecipe?=nil) async throws {
+        let item=try XCTUnwrap(model.player?.currentItem),recipe=try XCTUnwrap(expected ?? model.draft)
+        let actual=AVAssetImageGenerator(asset:item.asset),reference=AVAssetImageGenerator(asset:item.asset)
+        actual.videoComposition=item.videoComposition
+        reference.videoComposition=try await MediaIO.videoComposition(asset:AVURLAsset(url:URL(fileURLWithPath:recipe.sourcePath)),recipe:recipe,previewMaxPixelSize:1920)
+        for g in [actual,reference]{g.appliesPreferredTrackTransform=true;g.requestedTimeToleranceBefore = .zero;g.requestedTimeToleranceAfter = .zero}
+        let time=CMTime(seconds:1.2,preferredTimescale:600),a=try await actual.image(at:time),b=try await reference.image(at:time)
+        XCTAssertEqual(a.actualTime,b.actualTime)
+        XCTAssertLessThan(meanRGBDifference(a.image,b.image),0.000001)
+    }
+}
+
+@MainActor private final class ControlledVideoBuilds {
+    var recipes:[EditRecipe]=[]
+    var holdNext=false,failHeld=false
+    private var continuation:CheckedContinuation<Void,Never>?
+    private(set) var heldCount=0,active=0,maximumActive=0
+    func release(){let saved=continuation;continuation=nil;saved?.resume()}
+    private func begin(_ recipe:EditRecipe) async throws {
+        recipes.append(recipe);active += 1;maximumActive=max(maximumActive,active)
+        if holdNext {
+            holdNext=false;heldCount += 1
+            await withCheckedContinuation{continuation=$0}
+            if failHeld {failHeld=false;active -= 1;throw CocoaError(.fileReadUnknown)}
+        }
+    }
+    func item(_ url:URL,_ recipe:EditRecipe,_ overlay:UUID?) async throws->AVPlayerItem {
+        try await begin(recipe);defer{active -= 1}
+        return try await MediaIO.videoItem(url:url,recipe:recipe,selectedMaskID:overlay)
+    }
+    func composition(_ asset:AVURLAsset,_ recipe:EditRecipe,_ overlay:UUID?) async throws->AVVideoComposition {
+        try await begin(recipe);defer{active -= 1}
+        return try await MediaIO.videoComposition(asset:asset,recipe:recipe,selectedMaskID:overlay,previewMaxPixelSize:1920)
+    }
+}

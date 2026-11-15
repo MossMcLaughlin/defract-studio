@@ -1,6 +1,51 @@
 # Project verification and status
 
-Last updated 2026-11-14. ENGINE 03 protection-field preparation is verified; ENGINE 02 scheduling and TASK 07 calibration remain unchanged.
+Last updated 2026-11-15. ENGINE 04 bounded video lifetime and playback-clock fix are verified. Shared rendering, ENGINE 02 photo delivery and TASK 07 calibration are preserved; continuous displayed-video delivery remains a limitation below.
+
+## ENGINE 04 — video delivery and preview integration
+
+Baseline `4d57a8e`. Retained two related changes in `EditorModel`: one video worker/latest-pending request with 16 ms active-gesture pacing and unchanged-state reuse; conditional trim-end assignment, avoiding the observed clock reset from reassigning an already-invalid end. Same-source edits retain the player/item. Context/generation guards reject stale source/project/trim/presentation work and hold the worker slot until uncancellable native work returns. No renderer, media adapter, grading, shader, UI, export or persistence-format change. Photo adapter investigation produced no justified production change.
+
+**Release build and all 95 maintained tests passed, 0 failures/skips, in 114.643 s** (48 core, 47 media; Nov 14). Four new real-media tests cover bounded held startup, latest exact recipe, unchanged-state reuse, trim/mask/Undo/Redo, source/New/Open isolation, stale failures, paused buffer changes and playing-clock continuity. ENGINE 02 still delivers **13/39** intermediate photo previews at 10/40 ms, with exact final pixels. Native artifact blue drop remains **0.003922** at Sharpening 0/40; H.264/Main10 preview-export differences remain **0.0115241 / 0.00315991**. Actual Main10 decoded output retains four low-bit classes/118 unique luma codes. Audio, Rec.709, geometry, trim, alpha and project regressions pass. Six indexed original SHA-256 hashes rechecked unchanged. Xcode's subsequent OS-log archive failed with ENOSPC; both the complete test log and xcresult summary independently confirm 95 passes.
+
+### Paired video measurements
+
+Apple M1/16 GiB, macOS 26.5.2 (25F84), Xcode 26.6 (17F113), Release. Same-process old/new model, counterbalanced order, two repeats per source/grade, frozen compatible full-clip analysis. GX011123 (8-bit) and GX011247 (Main10 **SDR**) preview buffers are upright 1080×1920. Moderate is W40/R40/L30/V40; demanding adds Clarity60/Dehaze50/manual Noise60/25/Sharpening60. No per-frame analysis. BGRA polling every ~5 ms includes sampled fingerprints; diagnostic players disable automatic stalling waits. This is not the app's display path or a source-cold decoding test.
+
+Select + 40 synchronous edits + release before publication, three counterbalanced repetitions/source: **42 constructions/peak concurrent 42 → 1/1**. Median first **player publication**, GX011123 **117.90→13.07 ms**, Main10 **110.23→13.49 ms**. This establishes startup resource bounding, not decoded first-frame latency.
+
+Warm paused 40-edit streams, nominal 10 ms input; medians across four source/repeat observations:
+
+| Grade | Constructed/installed, old→new | Distinct returned buffers during input | Process CPU ms, old→new | Last input→last install ms |
+|---|---:|---:|---:|---:|
+| Neutral | 41→29 | 33.5→27.5 | 414→338 | 14.55→9.18 |
+| Moderate | 41→29 | 19→14 | 722→852 | 14.05→12.89 |
+| Demanding | 41→29 | 10.5→11 | 1098→922 | 18.41→12.25 |
+
+The cap trades some very-fast feedback for bounded work; **CPU and delivery do not improve consistently**, particularly moderate grades. At 40 ms, constructions are 41→40 (no duplicate release), returned-buffer medians 39→39, 39→39.5 and 36→37. Last-install latency falls ~47–49→4–6 ms primarily by removing that release rebuild. Every one of 24 final installed-composition comparisons matches a fresh exact-recipe frame at 0.5 s with **zero mean RGB difference**. CI callbacks count requested frames handed back, not GPU completion. `videoComposition` is copied; KVO install counts, rather than pointer matching, are authoritative.
+
+First returned buffer including setup/readiness/seek was **161–464 ms old / 144–351 ms new**; no isolated decode speedup claimed. Separate 2.2 s steady windows returned **43–61 / 46–61** unique PTS; both arms totalled **35** gaps above 1.5 frame durations. Per-window arrival medians were **33–43 / 31–45 ms**, p95 **37–144 / 37–97 ms**, maxima up to **222/228 ms**. These are buffer observations, **not screen FPS or dropped displays**. Sampled same-process footprints reached **723/708 MiB**, including the output/readback probe and accumulated warm caches; no per-arm GPU allocation or long-session leak conclusion.
+
+Repeated playing composition replacement still yielded only **0–4** output buffers during input despite an advancing clock, in both models. Host-time/item-time polling, output notifications and a fresh tap did not resolve it; extra taps also disturbed transport. An isolated unchanged-end-only arm reproducibly reset to time zero/rate zero; the retained fix and maintained test address that specific defect. They do **not** prove continuous playing frame/color delivery solved. Computer Use in a separate Release editor confirmed GX011123 display, playhead movement and visible stepped Light changes; screenshots are in the task conversation. Sustained dragging, audio continuity by listening, temporal shimmer and actual dropped display frames remain unverified.
+
+### Controlled photo adapter result
+
+P8110319 frozen ENGINE 03 profiles, normal production context, three warmups/20 samples per state/size, counterbalanced cache-state order. Each trial first materializes a warm result, then times actual adapter CGImage creation and a full sRGB RGBA8 CGContext draw separately. Creation median ms:
+
+| Grade / pixels | Hot | CI caches cleared | Thumbnail miss |
+|---|---:|---:|---:|
+| Neutral / 900 | 2.03 | 3.20 | 19.88 |
+| Neutral / 1800 | 6.91 | 9.66 | 51.60 |
+| Moderate / 900 | 8.58 | 12.03 | 26.43 |
+| Moderate / 1800 | 29.81 | 38.32 | 72.99 |
+| Demanding / 900 | 9.63 | 14.78 | 27.67 |
+| Demanding / 1800 | 31.85 | 41.04 | 76.58 |
+
+Hot creation p95 is **2.19–10.50 ms at 900 / 7.21–37.15 at 1800**. Subsequent draw medians are **0.19–0.54 / 0.84–1.96 ms** across cache states. A miss includes decode/resample/upload/render, not pure decoder time. Footprint samples **92–518 MiB**; native demanding PNG spot export **0.286 s** (single observation). Cache state explains substantial adapter variability; no evidence supports a display-copy rewrite or an ENGINE 02 regression. Shared-renderer quality regressions include P811 and macro P817; matched adapter timing is P811 only, not a cross-scene calibration claim.
+
+Evidence/reproduction notes: `/tmp/defract-engine04/` holds frozen recipes, hashes, final paired/event/playback CSVs, startup/end-time/photo controls, one optional probe/reference pair, logs and focused/full xcresults. Temporary instrumentation was removed before the final normal build/tests; no diagnostics/media are committed. Low disk interrupted diagnostic collection and one tool approval initialization; freeing task-owned prior ENGINE 03 result-bundle space resolved tool access (its console log remains). No original media, project or unrelated data was removed. Handoff remains only task/master files.
+
+**Stop after ENGINE 04.** Recommend a separate focused transport/display validation task before broad ENGINE 05 calibration: reproduce playing-edit delivery in the actual player layer, distinguish output-tap behavior from presentation stalls, and measure sustained display/audio continuity. Spatial GPU work remains expensive; this checkpoint bounds lifecycle waste and fixes a clock defect, without claiming a general playback speedup. macOS 15 execution, energy/occupancy and long-session memory remain unverified.
 
 ## ENGINE 03 — shared spatial pipeline
 
