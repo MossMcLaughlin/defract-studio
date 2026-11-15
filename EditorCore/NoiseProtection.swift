@@ -145,7 +145,9 @@ public extension CoreRenderer {
             let local = NoiseProtection.demand(adjustment: mask.adjustment, detail: detail,
                                                 analysis: analysis, includeManual: false,
                                                 includeVisibilityStress: includeVisibilityStress)
-            if local.color > 0 || local.luminance > 0 {
+            // A masked demand cannot exceed its unmasked value. Only the global
+            // field dominates everywhere; another local mask may cover different pixels.
+            if local.color > global.color || local.luminance > global.luminance {
                 maximumColor = max(maximumColor, local.color)
                 maximumLuminance = max(maximumLuminance, local.luminance)
                 localDemands.append((mask, local.color, local.luminance))

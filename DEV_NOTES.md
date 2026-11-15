@@ -2,6 +2,14 @@
 
 `EditorApp.xcodeproj` has one macOS app target (`EditorApp/`), one portable framework (`EditorCore/`), and one XCTest target (`EditorTests/`). `EditorApp/App.swift` is the entry point. The target is macOS 15+ on Apple Silicon. Local Debug builds are unsandboxed and need no external package; sandboxed distribution would require security-scoped source bookmarks, signing, and further testing.
 
+## Spatial graph preparation (ENGINE 03, 2026-11-14)
+
+`protectV4` omits a local demand field only when **both** its Color and Luminance strengths are no greater than the global strengths. Mask weights are bounded to 0–1, so their maximum with the global field is unchanged everywhere. Never prune against the maximum of other local demands: those masks can cover different pixels. A local field still runs when either component exceeds global demand. The final mask grades, ordered blending, source analysis, thresholds and 5×5 shader are unchanged; no renderer version, migration, cache or scheduling change is needed.
+
+This removes redundant CI mask/constant/blend graph preparation. Counterbalanced construction measured 248→74 µs for one dominated mask and 591→76 µs for three, with unchanged no-mask controls. Waited changing-input three-mask rendering improved modestly at 900 pixels; native/GPU work remains substantial. Keep construction, actual kernel execution and presentation timings separate. ENGINE 03's normal-cache A/B arms use separate warmed contexts to prevent cross-arm intermediate reuse; uncached contexts are diagnostic only. Synthetic source gain and multiple decoded video frames prevent a fixed-frame cache result from masquerading as live-input performance.
+
+Two experiments were rejected: reusing the noise kernel's center opponent value slowed the pilot; removing a redundant bounded-guide clamp before pure local Clarity had no reliable benefit despite equal pixels. Clarity guides remain specific to each saved-order, already-graded input; sharing one guide across masks would change that calculation. Source protection uses fractional sampling offsets: moving nonlinear opponent conversion before that interpolation would change the result. Dehaze and Sharpening already bypass at zero and received no change. Canonical measurements/limitations are in `VERIFICATION_REPORT.md`; one optional test-only baseline/probe and compact native comparisons are outside Git at `/tmp/defract-engine03/`. No alternate renderer or diagnostic context configuration ships.
+
 ## Responsive photo scheduling (ENGINE 02, 2026-11-14)
 
 `EditorModel` now owns one photo render in flight and one replaceable latest-pending snapshot. A gesture starts immediately; subsequent starts are spaced at least 33 ms apart, or wait for the current render if it takes longer. Input replaces pending work without restarting that clock or cancelling useful same-gesture work. Completed snapshots publish in order within the same active gesture, even when input has advanced during rendering; the next render always takes the newest pending snapshot. This deliberate bounded lag avoids starvation. There is no queue of every input and no new renderer, image pass or source analysis.
@@ -12,7 +20,7 @@ Maintained tests cover continuous distinct publications, exact final shared-rend
 
 ## Shared-engine audit (ENGINE 01, 2026-11-14)
 
-Pixel rendering and calibration are unchanged from `134fe29`; photo scheduling now follows ENGINE 02 above. The Release audit uses the same `EditorCore` framework and media/model sources as the app, through transient XCTest instrumentation. The following is the actual v6 path; a lazy CI graph node is not automatically a hardware pass.
+Pixel calculations and calibration are unchanged from `134fe29`; ENGINE 03 simplifies protection-field preparation and ENGINE 02 handles photo scheduling above. The Release audit uses the same `EditorCore` framework and media/model sources as the app, through transient XCTest instrumentation. The following is the actual v6 path; a lazy CI graph node is not automatically a hardware pass.
 
 | Boundary | Current implementation and work | Execution / materialization |
 |---|---|---|

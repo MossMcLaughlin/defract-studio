@@ -760,6 +760,64 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(RenderPlan(recipe: recipe).noiseAnalysis)
     }
 
+    func testProtectionDropsOnlyGloballyDominatedMaskDemand() {
+        let source = noisyEdgeImage()
+        let recipe = EditRecipe(sourcePath: "/tmp/noise.png", kind: .photo)
+        let analysis = NoiseAnalysis(identity: NoiseAnalysisIdentity(recipe: recipe, fileSize: 1, modificationTime: 1),
+            chromaSigma: 0.015, luminanceSigma: 0.015, confidence: 1, validTiles: 12, frameCount: 1)
+        var left = EditMask(name: "Left", kind: .radial)
+        left.center = NormalizedPoint(0.25, 0.5); left.radiusX = 0.22; left.radiusY = 0.45
+        left.adjustment[.exposure] = 1.5
+        var right = left; right.id = UUID(); right.center.x = 0.8; right.adjustment[.exposure] = 0.8
+        var inverse = left; inverse.id = UUID(); inverse.inverted = true
+        var brush = EditMask(name: "Brush", kind: .brush)
+        brush.adjustment[.exposure] = 1
+        brush.strokes = [BrushStroke(operation: .add, points: [NormalizedPoint(0.5, 0.5)], size: 0.4, feather: 0.5)]
+        var detail = TechnicalDetail(); detail.colorNoise = 60; detail.luminanceNoise = 25
+        func protect(_ masks: [EditMask], _ settings: TechnicalDetail) -> [Float] {
+            floatPixels(CoreRenderer.protectV4(source, color: ColorState(), masks: masks,
+                detail: settings, analysis: analysis, includeVisibilityStress: true))
+        }
+        // Manual global strengths exceed the maximum Auto contribution in both channels.
+        XCTAssertTrue(protect([left, right, inverse, brush], detail) == protect([], detail))
+        // Color can be dominated while luminance still needs a source-aligned local field.
+        detail.luminanceNoise = 0
+        let global = protect([], detail), local = protect([left], detail)
+        let outside = (32 * 128 + 112) * 4
+        var insideDifference: Float = 0
+        for y in 8..<56 { for x in 16..<48 {
+            let index = (y * 128 + x) * 4 + 1
+            insideDifference = max(insideDifference, abs(local[index] - global[index]))
+        }}
+        XCTAssertGreaterThan(insideDifference, 0.0001)
+        for c in 0..<4 { XCTAssertEqual(local[outside+c], global[outside+c], accuracy: 0.001) }
+        // A stronger first local demand cannot dominate a weaker disjoint second mask.
+        detail.colorNoise = 0
+        let first = protect([left], detail), both = protect([left, right], detail)
+        let rightPixel = (32 * 128 + 102) * 4
+        XCTAssertGreaterThan(abs(both[rightPixel] - first[rightPixel]), 0.00001)
+    }
+
+    func testLocalClarityComposesAfterGlobalColorWithOrderedMasks() {
+        let source = noisyEdgeImage()
+        var color = ColorState(); color.setEffective(.exposure, to: 1); color.setEffective(.saturation, to: 50)
+        var detail = TechnicalDetail(); detail.autoProtection = false
+        var radial = EditMask(name: "Detail", kind: .radial)
+        radial.adjustment[.clarity] = 80; radial.center.x = 0.25
+        var inverse = radial.invertedCopy(); inverse.adjustment[.clarity] = -60
+        var linear = EditMask(name: "Tone", kind: .linear); linear.adjustment[.exposure] = 0.4
+        let colored = CoreRenderer.renderV3(source, color: color, masks: [])
+        for masks in [[radial], [radial, inverse, linear], [linear, inverse, radial]] {
+            let combined = CoreRenderer.renderV5(source, color: color, masks: masks, detail: detail, analysis: nil)
+            // A neutral outer grade cannot assume its supplied source is bounded. It retains
+            // explicit guide clamps, providing an equivalent source-pregraded reference.
+            let reference = CoreRenderer.renderV5(colored, color: ColorState(), masks: masks, detail: detail, analysis: nil)
+            let actual = floatPixels(combined), expected = floatPixels(reference)
+            XCTAssertTrue(actual.allSatisfy(\.isFinite))
+            XCTAssertTrue(actual == expected, "Global/local composition changed ordered-mask pixels")
+        }
+    }
+
     func testV4AutoUsesEffectiveGradeAndKeepsMaskProtectionLocal() {
         let source = noisyEdgeImage()
         var recipe = EditRecipe(sourcePath: "/tmp/noise.png", kind: .photo)

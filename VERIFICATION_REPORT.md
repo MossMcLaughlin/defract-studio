@@ -1,6 +1,52 @@
 # Project verification and status
 
-Last updated 2026-11-14. ENGINE 02 photo scheduling is verified; ENGINE 01 remains the rendering audit baseline and TASK 07 the current Easy calibration.
+Last updated 2026-11-14. ENGINE 03 protection-field preparation is verified; ENGINE 02 scheduling and TASK 07 calibration remain unchanged.
+
+## ENGINE 03 — shared spatial pipeline
+
+Baseline `a774fa1`. **Retained one small optimization:** omit local protection fields when both demand components are globally dominated. Their masked maximum cannot change the global field. Local demands exceeding either global component remain; disjoint local masks cannot dominate each other. No shader, Clarity/Dehaze/Sharpening algorithm, coefficient, UI, renderer version, persistence, adapter, video architecture or photo-scheduler change. `DEV_NOTES.md` records the contract.
+
+**Release build and all 91 maintained tests passed, 0 failures/skips, in 122.5 s** (48 core, 43 media). Two added tests cover globally dominated fields, one-channel excess, disjoint local protection and ordered global/local Clarity composition. Focused spatial/decoded-output checks also passed. ENGINE 02 streams still delivered **13 distinct previews during 10 ms input and 39 during 40 ms input**, with one render active and exact final pixels. Native Clarity+Dehaze blue drop remains **0.003922** at Sharpening 0/40; maintained H.264/Main10 preview-export differences remain **0.01152 / 0.00316**. Existing alpha, neutral/version, deltas/undo, analysis freeze, project/source switching, trim, audio, orientation and codec checks pass.
+
+### Measured benefit and limits
+
+Release, M1/16 GiB, macOS 26.5.2/Xcode 26.6. Reused frozen ENGINE 01 source/profile/analysis/effective recipes. A test-only old protection/visibility reference was first validated against unchanged production output. Full matrix: P811 at 900/1800/native 1536×2048; hazy P818 and macro P817; GX011123/GX011247 at 1920 long edge, three decoded frames requested at 0.3/0.6/0.9 s (actual 0.266933/0.567233/0.867533 s). Main10 is Rec.709 **SDR**; its generated CGImage storage was 16-bit, not new source precision.
+
+Twenty counterbalanced A/B samples follow three warmups, with fixed and changing recipes/inputs, normal caching and diagnostic-only uncached RGBAh contexts. Changing input uses a recorded tiny source gain plus exposure change; video also changes decoded frame. Waited RGBA8/sRGB destinations report wall/CPU/kernel time, passes, pixels and sampled footprint. Initial shared-context A/B reused common intermediates; accepted targeted timings below instead use **separate warmed contexts per arm**. p95 is nearest rank. These are render/graph measurements, not onscreen FPS.
+
+Direct protection graph construction, 20 warmups/200 counterbalanced samples, global manual Noise 60/25:
+
+| Dominated masks | Before median / p95 µs | After median / p95 µs |
+|---|---:|---:|
+| 0, control | 66 / 83 | 66 / 82 |
+| 1 | 248 / 274 | 74 / 90 |
+| 3 | 591 / 650 | 76 / 92 |
+
+Thus three-mask preparation saves about **0.52 ms (87%)**, without executing a GPU pass. Complete changing-input demanding rendering with three ordered local color/Clarity masks shows a smaller benefit (wall median / p95 ms):
+
+| Long edge | Normal caching, before → after | Uncached diagnostic, before → after |
+|---|---:|---:|
+| 900 | 22.78 / 24.94 → 21.09 / 22.52 | 23.48 / 25.94 → 22.21 / 24.42 |
+| 1800 | 72.14 / 79.15 → 70.43 / 76.69 | 73.15 / 81.70 → 72.00 / 80.94 |
+| Native 2048 | 89.94 / 124.15 → 89.19 / 109.26 | 94.36 / 117.48 → 93.21 / 112.37 |
+
+The 900-pixel median gain is roughly **5–7%**; native gains are small and tails variable. CI pass counts remain **86 normal / 88 uncached** for this combined three-mask case. This is principally a preparation simplification, **not a substantial spatial-GPU speedup**. Comparative multi-context diagnostics sampled about **2.0 GiB** peak process footprint, including full linear comparison buffers; this is neither ordinary editor memory nor a per-arm VRAM/leak measurement. No retained cache/pool/resource was added.
+
+### Rejected candidates and remaining costs
+
+Center-opponent reuse in the 5×5 shader was slower in the pilot and was removed. Eliding the first pure-local-Clarity guide clamp kept pixels equal but gave no consistent benefit (native normal three-mask median 44.23→45.22 ms; 1800 uncached 40.28→39.17 with worse p95); it was also removed. Guides remain specific to each already-blended input. Reusing one guide across ordered masks or moving nonlinear opponent conversion before fractional source sampling would change calculations. Dehaze and output Sharpening already bypass at zero; no justified related optimization was retained.
+
+Uncached 1800-pixel Clarity still needs **23→62 CI passes** for one→three local color/Clarity masks, or **22→59** for pure local Clarity. Pass counts include conversions/tiling. GPU work, interpolation and guided-filter intermediates remain the main unresolved costs; instruction-level occupancy/energy were not measured. No-mask adapter controls varied across phases despite unchanged code: moderate 900 medians **8.36–8.56 ms**, 1800 **24.12–36.77 ms**; demanding **9.13–10.08 / 35.28–38.48 ms**. This confirms cache/process history matters; it does not establish an ENGINE 02 regression or an adapter speedup. Changing-frame CGImage video controls showed no consistent gain and are not AVFoundation playback timings.
+
+### Quality, actual exports and evidence
+
+All **82 full-matrix** old/new comparisons were byte-identical in linear RGBAf and encoded RGBA8, including native combined masks. Thirty focused pure-guide comparisons were also identical before that candidate was rejected. Inspected matched native P811 border/water, P818 hazy texture and P817 macro crops; baseline grain/softness persists, with no observed new seam, halo or waxiness. The exact decoded P811 **x=0/y=1800/480×248** crop was separately captured from strong three-mask PNG exports and visually inspected; the maintained Sharpening 0/40 artifact check also passed.
+
+Actual native three-mask JPEG/PNG exports decoded **pixel-identically** to matched legacy-reference encodings (8-bit sRGB), taking **0.110 / 0.299 s** in one observation each. One-second 540×960 production H.264/Main10 exports took **7.35 / 4.08 s**, including decode/render/encode/validation. Decoded frame differences from the corresponding ENGINE 01 exports were **0 / 0.00000276**; inspected both frames. Rec.709, upright dimensions, audio and actual Main10 four low-bit classes were checked. These unpaired export times are not speedup claims. Six source SHA-256 hashes are unchanged. No sustained playback/display FPS, temporal-shimmer guarantee, long-session memory result or macOS 15 execution is claimed.
+
+Evidence is under `/tmp/defract-engine03/`: frozen recipes/source hashes, 6,560 full-matrix and 2,400 isolated timing rows, quality CSVs, one optional probe/reference library, compact crops/decoded exports, logs and xcresults. An initial new-test single-pixel threshold failed and was replaced by a covered-region check; its first compound expression exceeded Swift's type checker and was simplified to loops. Final focused and full runs are green. Temporary methods were removed and `MediaIntegrationTests.swift` restored byte-for-byte. Disk was checked before diagnostics (~2.1 GiB free) and remained sufficient; most retained diagnostic size is Xcode's full result bundle. Handoff remains only task/master files; no media/build/export artifact is committed.
+
+**ENGINE 03 stops here.** Recommend ENGINE 04 profile actual video composition lifetime/edit storms and frame delivery, plus photo-adapter materialization under controlled cache/load. Preserve this small gain and ENGINE 02 delivery; a larger spatial GPU rewrite needs separate quality justification and native changing-input evidence.
 
 ## ENGINE 02 — responsive photo preview scheduling
 
