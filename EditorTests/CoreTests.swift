@@ -4,6 +4,62 @@ import AppKit
 import EditorCore
 
 final class CoreTests: XCTestCase {
+    func testClarityProtectsNoisyShadowsWithoutFlatteningStrongEdges() {
+        let width = 256, height = 128
+        var pixels = [Float](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                // Encoded noise in a dark patch beside a real, much stronger edge.
+                let seed = (x * 73856093) ^ (y * 19349663)
+                let noise = Float(seed % 1009) / 1008 * 0.032 - 0.016
+                let encoded: Float = (x < 128 ? 0.15 : 0.27) + noise
+                let linear = pow((encoded + 0.055) / 1.055, 2.4)
+                let offset = (y * width + x) * 4
+                let alpha: Float = x < 4 ? 0 : x < 8 ? 0.5 : 1
+                for c in 0..<3 { pixels[offset + c] = linear * alpha }
+                pixels[offset + 3] = alpha
+            }
+        }
+        let source = CIImage(bitmapData: pixels.withUnsafeBytes { Data($0) }, bytesPerRow: width * 16,
+                             size: CGSize(width: width, height: height), format: .RGBAf, colorSpace: linearSpace)
+        var recipe = EditRecipe(sourcePath: "/noisy-shadow", kind: .photo)
+        recipe.detail.autoProtection = false // Isolate Clarity, not the source bilateral pass.
+        recipe.color.setEffective(.clarity, to: 80)
+        let unprotected = floatPixels(RenderPlan(recipe: recipe).grade(source))
+        recipe.noiseAnalysis = NoiseAnalysis(identity: NoiseAnalysisIdentity(recipe: recipe, fileSize: 1, modificationTime: 1),
+                                             chromaSigma: 0, luminanceSigma: 0.008,
+                                             confidence: 1, validTiles: 12, frameCount: 1)
+        let protected = floatPixels(RenderPlan(recipe: recipe).grade(source)), original = floatPixels(source)
+        func addedDetail(_ values: [Float], _ xs: Range<Int>) -> Double {
+            var sum = 0.0
+            for y in 16..<112 { for x in xs {
+                let i = (y * width + x) * 4
+                sum += Double(abs(values[i] - original[i]))
+            } }
+            return sum / Double(96 * xs.count)
+        }
+        let flatBefore = addedDetail(unprotected, 16..<112), flatAfter = addedDetail(protected, 16..<112)
+        let edgeBefore = addedDetail(unprotected, 126..<130), edgeAfter = addedDetail(protected, 126..<130)
+        print("ENGINE05_CLARITY flat=\(flatBefore)->\(flatAfter) edge=\(edgeBefore)->\(edgeAfter)")
+        XCTAssertGreaterThan(flatBefore, 0.00001)
+        XCTAssertLessThan(flatAfter, flatBefore * 0.5)
+        XCTAssertGreaterThan(edgeAfter, edgeBefore * 0.85)
+        XCTAssertGreaterThan(edgeAfter, 0.0001)
+        XCTAssertTrue(protected.allSatisfy(\.isFinite))
+        for y in 0..<height { for x in 0..<width {
+            let i = (y * width + x) * 4
+            XCTAssertEqual(protected[i + 3], original[i + 3], accuracy: 0.000001)
+            XCTAssertEqual(protected[i], protected[i + 1], accuracy: 0.000001)
+            XCTAssertEqual(protected[i], protected[i + 2], accuracy: 0.000001)
+            if x < 8 { XCTAssertEqual(protected[i], original[i], accuracy: 0.000001) }
+        } }
+        // Frozen absence of evidence must still select the original no-analysis behavior.
+        recipe.renderWithAnalysis = false
+        XCTAssertEqual(floatPixels(RenderPlan(recipe: recipe).grade(source)), unprotected)
+        recipe.color.setEffective(.clarity, to: 0)
+        XCTAssertTrue(RenderPlan(recipe: recipe).grade(source) === source)
+    }
+
     func testLowConfidenceWaterRetainsSignedResponseAndSmoothEditing() throws {
         let rgb: (Float, Float, Float) = (0.03, 0.16, 0.35)
         var recipe = EditRecipe(sourcePath: "/blue", kind: .photo)

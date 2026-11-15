@@ -27,7 +27,16 @@ extern "C" float4 clarityV5(coreimage::sampler source, coreimage::sampler logIma
     float detail = logImage.sample(logImage.coord()).r - baseImage.sample(baseImage.coord()).r;
     if (!isfinite(detail)) return pixel;
     float limited = 0.35f * tanh(detail / 0.35f);
-    float noiseFloor = 0.02f + 4.0f * clamp(sigma, 0.0f, 0.02f);
+    float boundedSigma = clamp(sigma, 0.0f, 0.02f);
+    float noiseFloor = 0.02f + 4.0f * boundedSigma;
+    if (strength > 0.0f && boundedSigma > 0.0f) {
+        // Analysis measures encoded-sRGB noise; detail here is in log2 luminance.
+        // Propagate that estimate through the transfer derivative, rather than
+        // treating the same encoded noise as equally harmless in dark water.
+        float encodedScale = 1.055f * pow(max(luminance, 0.0031308f), 1.0f / 2.4f);
+        float logSigma = 3.4624681f * boundedSigma / encodedScale; // 2.4 / ln(2)
+        noiseFloor = max(noiseFloor, min(0.25f, 1.5f * logSigma));
+    }
     float texture = v5Smooth(noiseFloor, noiseFloor + 0.06f, abs(detail));
     float tone = v5Smooth(0.008f, 0.06f, luminance) * (1.0f - v5Smooth(0.75f, 1.2f, luminance));
     float ratio = clamp(exp2(0.6f * strength * limited * texture * tone), 0.67f, 1.5f);

@@ -2,6 +2,14 @@
 
 `EditorApp.xcodeproj` has one macOS app target (`EditorApp/`), one portable framework (`EditorCore/`), and one XCTest target (`EditorTests/`). `EditorApp/App.swift` is the entry point. The target is macOS 15+ on Apple Silicon. Local Debug builds are unsandboxed and need no external package; sandboxed distribution would require security-scoped source bookmarks, signing, and further testing.
 
+## Clarity noise-domain correction (ENGINE 05, 2026-11-15)
+
+Only `VisibilityV5.metal` changes production behavior: positive Clarity propagates the existing encoded-sRGB luminance-noise proxy approximately into its log2-detail domain at the current luminance. The gate retains its original lower bound and transition and caps the derived floor at 0.25 stops. Negative Clarity and zero/missing sigma retain the previous expression. No new guide, spatial pass, texture, source analysis, readback, cache, renderer branch or per-frame state is introduced. Global/local Clarity share this code. `COLOR_ENGINE.md` gives the formula and the explicit pre-release v5/v6 appearance policy; stored calibration, recipe values and project format are unchanged.
+
+The maintained noisy-shadow/strong-edge test disables source Auto protection to isolate the gate, checks finite neutral color/alpha, retains a strong edge, rejects the previous kernel and verifies frozen absence of analysis plus zero bypass. Real examples show a modest reduction of added grain rather than removal of baked-in noise. Blanket denoising, tone/gamut changes and dither retuning were not justified by this review. Existing RGBAh working precision, target conversion and actual Main10 delivery remain. Keep image review, added-detail metrics and decoder/encoder timing distinct; canonical measurements/limitations and the compact local reproduction files are in `VERIFICATION_REPORT.md`.
+
+ENGINE 04.1 is owner-deferred: actual video editing feels acceptable. Do not treat the earlier offscreen-tap limitation as a newly confirmed display defect or a prerequisite for this quality checkpoint. ENGINE 02/04 scheduling and all video adapter/transport code remain untouched.
+
 ## Video preview lifetime (ENGINE 04, 2026-11-15)
 
 `EditorModel` keeps one asynchronous video build/seek worker and one replaceable latest-pending request. The first request starts immediately; active-gesture construction starts are spaced at least 16 ms apart. Release cancels the pacing timer and requests the exact latest state. Ordered same-gesture results may install during continuous input. Unchanged effective rendering reuses installed or in-flight state, including release and analysis refreshes that do not change the evaluated grade. Same-source edits retain the existing player/item and audio transport. AVFoundation construction and seek can ignore cancellation, so the worker slot stays occupied until they return.

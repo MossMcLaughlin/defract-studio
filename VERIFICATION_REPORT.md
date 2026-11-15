@@ -1,6 +1,47 @@
 # Project verification and status
 
-Last updated 2026-11-15. ENGINE 04 bounded video lifetime and playback-clock fix are verified. Shared rendering, ENGINE 02 photo delivery and TASK 07 calibration are preserved; continuous displayed-video delivery remains a limitation below.
+Last updated 2026-11-15. ENGINE 05's focused Clarity noise-gate correction is verified; 96 Release tests pass. Source grain and gamut limits remain. The owner finds playback acceptable and has deferred ENGINE 04.1; the historical output-tap investigation below is not a current release gate.
+
+## ENGINE 05 — color quality, fidelity and output precision
+
+Baseline `31e8671`. **Retained one small quality correction:** positive global/local Clarity now converts the existing encoded-luminance noise estimate approximately into its log2-detail domain. The previous fixed-domain floor under-protected dark noise. No extra spatial stage, analysis, cache or buffer; no changes to Easy calibration, source protection, tone/gamut, Dehaze, Sharpening, dither, UI, persistence, photo scheduling or video implementation. `COLOR_ENGINE.md` documents the formula and limits. This is an explicit in-place pre-release v5/v6 correction: saved positive-Clarity grades with compatible nonzero noise evidence can look slightly less gritty; stored edit values are unchanged. No migration/version branch added.
+
+### Diagnosis and visual evidence
+
+Reviewed neutral/moderate W40/R40/L30/V40, strong W70/R70/L40/V70 and isolated/detail examples on P8110319, P8180561, P8170533, P7260075, above-water P9010603 and three GoPro clips. Source interpretation, evaluated recipes/analysis, geometry, destination and frame requests are frozen. Native 640-pixel crops show existing grain, compression and soft texture; the macro/yellow examples support restraining **added** shadow-grain contrast rather than blanket smoothing. The improvement is modest in normal Easy grades and more relevant to strong Advanced Clarity. Fine structure/edges remain; inspected comparisons show no new halo, seam, rectangle or highlight flattening. This is not general denoising or recovery of absent color/detail.
+
+Chroma noise proxies were only **0.00000019–0.00055** in these compressed sources, below the current Auto ramp, despite visible texture/grain; they are not proof of clean chroma or reliable block-artifact detection. More smoothing was rejected without better evidence. P811's strong native water crop still has **98.25% any-channel ceiling occupancy**, with retained blue gradients; that is not an all-white/luminance clip. No convincing new tone/gamut or dither defect justified changing those algorithms. Existing saturated water, source softness and baked-in noise remain.
+
+The new deterministic noise/edge regression **fails the old framework and passes the new one**. Added dark-patch detail falls **0.00010856→0.00004039** mean absolute linear change (~63% less added response), while the strong-edge response stays **0.00363715**. This measures the Clarity contribution, not total image noise removal. Alpha, grayscale neutrality, finite output, frozen absence of analysis and zero bypass are checked. Eighteen of twenty float-output integrity cases match exactly: renderers 1–4, neutral, negative/no-evidence Clarity and 8-/10-bit dither controls; only analyzed positive Clarity in v5/v6 differs. Eleven real neutral photo comparisons and nine neutral video frames also match exactly. Strong real-media crop mean RGB deltas are small (**0–0.0000413**); flat-patch gradient proxies do not establish broad denoising gains.
+
+### Output, regression and measured cost
+
+**Release build passed; all 96 tests passed, 0 failures/skips, in 81.341 s** (49 core/47 media). ENGINE 02 still delivers **13/39** intermediate photo previews at 10/40 ms; exact final output and ENGINE 04 held-build/source/project/trim/clock tests pass. The native P811 artifact remains **0.003922** maximum blue drop at Sharpening 0/40, with the exact decoded **x0/y1800/480×248** crops inspected. H.264/Main10 preview-export sampled differences are **0.0116602 / 0.00315991** (previous H.264 0.0115241); no expectation was relaxed. Original-media, mask/alpha, audio, orientation, codec and save/undo tests pass.
+
+Matched one-second 540×960 exports (trim 0.4–1.4 s) retain Rec.709/audio; JPEG/PNG retain 8-bit sRGB. Main10 reports actual decoded 10-bit, **four low-bit classes / 506 sampled unique luma codes across 31 frames** in both arms; three decoded before/after frame comparisons are identical. The maintained precision test independently retains 118 codes/four classes. H.264 decoded old/new RGB differences at three requested times are **0.00675–0.00904**, including re-encoding; they cannot isolate a noise improvement. Checked equal sample grids and the middle frame's actual timestamp; adjacent-frame matching is worse. Inspected decoded frames and retained short clips; no sustained flicker/display-FPS or universal temporal-quality guarantee is claimed. Output precision/dither were verified unchanged, not improved by metadata alone.
+
+M1/16 GiB, macOS 26.5.2 (25F84), Xcode 26.6 (17F113), Release. Paired changing-input render control: separate normally cached contexts per arm, three warmups/20 samples, alternating arm order, manual 60/25 protection dominates Auto, Clarity60/Dehaze50/Sharp40, same evaluated grade. Explicit CGImage creation and data materialization to sRGB; video-source rows are a render proxy, not AVPlayer FPS. Median/p95 ms:
+
+| Source / long edge | Before | After |
+|---|---:|---:|
+| P811 / 900 | 9.16 / 9.43 | 9.05 / 9.32 |
+| P811 / 1800 | 26.29 / 27.59 | 26.20 / 27.41 |
+| P811 / native 2048 | 33.18 / 34.23 | 33.02 / 33.40 |
+| P817 / 900 | 8.15 / 8.44 | 7.97 / 8.32 |
+| P817 / 1800 | 21.44 / 22.83 | 21.43 / 21.99 |
+| P817 / native 4000 | 92.91 / 95.82 | 92.60 / 96.36 |
+| GX011123 / 1920 | 28.39 / 34.39 | 28.42 / 35.18 |
+| GX011247 / 1920 | 33.54 / 44.18 | 33.53 / 44.02 |
+
+No meaningful render-cost increase or speedup established. An independent whole-adapter ABBA process sequence (two repeats, 20 changing photo samples/10 exact video requests per case) includes decoder/seek overhead: video medians **279–303→285–305 ms**, not evidence of shader slowdown or playback FPS. Photo native medians stay ~30/82 ms moderate and ~35/98 ms demanding. Process footprints peaked **1833/1833 MiB** in that comparative sequence and **2018 MiB total** with two render-control contexts; these are diagnostic/native-cache costs, not ordinary editor memory or per-arm VRAM. No added graph stage; hardware pass counts/energy were not reprofiled. Single export observations: H.264 **5.47→4.82 s**, Main10 **3.66→3.29 s**; not paired speedup claims.
+
+### Evidence and remaining limits
+
+Compact review entry points under `/tmp/defract-engine05/`: `comparison_isolated_P8170533.png`, `comparison_P8170533_strong_subject_crop.png`, `comparison_P7260075_strong_yellow_crop.png`, `comparison_artifact_40.png`, `comparison_decoded_GX011123.png`, and `exports-{before,after}_GX011{123,247}.mp4`. `REPRODUCE.md`, frozen recipes/hash manifest, quality/timing CSVs, two optional native probe/review files, logs and the xcresult provide reproduction details. All eight original hashes are unchanged. Obsolete prototype helpers and full-size diagnostic PNGs were removed; no media/build artifact is committed. Handoff remains only task/master files.
+
+Disk was checked repeatedly (~2.6 GiB initially, ~0.44–0.52 GiB late); verbose failure diagnostics were disabled. One standalone export probe terminated in an uncaught-error SIGTRAP with empty stderr; its cause is **unconfirmed**. A later isolated rerun with explicit error handling exported both codecs successfully, and the maintained suite passed. The initial new test used an overly tight 35% bound (observed 35.12%); the retained meaningful gate requires at least 50% suppression and demonstrably fails the old renderer. No production algorithm was changed to fit that assertion. No new GUI pass or macOS 15 execution is claimed.
+
+**Stop after ENGINE 05.** Owner review should assess faint texture versus grain under strong positive Clarity and decoded 8-bit clips. Larger noise/compression or gamut interventions require stronger evidence and separate approval; no subjective color calibration was attempted. ENGINE 06 may perform the approved final integration/owner checks after review; it was not begun. ENGINE 04.1 remains deferred.
 
 ## ENGINE 04 — video delivery and preview integration
 
