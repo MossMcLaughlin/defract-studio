@@ -1,6 +1,46 @@
 # Project verification and status
 
-Last updated 2026-11-14. ENGINE 01 is the current audit baseline; TASK 07 remains the current Easy calibration.
+Last updated 2026-11-14. ENGINE 02 photo scheduling is verified; ENGINE 01 remains the rendering audit baseline and TASK 07 the current Easy calibration.
+
+## ENGINE 02 — responsive photo preview scheduling
+
+Baseline `c38a337`. Replaced the restarting photo debounce with one in-flight render and one latest-pending snapshot. Gestures start immediately and subsequent starts are paced at 33 ms or the render duration, whichever is longer. Ordered same-gesture completions can publish while input continues; incompatible generations are rejected. Release/Save/transition finishes request the exact final 1800-pixel recipe and invalidate old 900-pixel work. No grading, shaders, media adapters, video architecture, UI or project-format changes. See `DEV_NOTES.md` for the cancellation contract.
+
+**Release build passed; all 89 maintained tests passed, 0 failures/skips, in 121.0 s** (46 core, 43 media). Three new tests cover distinct intermediate deliveries, final full-pixel equality, short Easy/single Advanced edits, masks/Undo/Redo, held-render source switching, coalescing and same-ID New/Open project replacement. Existing delayed-analysis/frozen-grade tests pass. The native Clarity+Dehaze blue-drop measure stays **0.003922** at Sharpening 0/40; H.264/Main10 preview-export differences stay **0.01152 / 0.00316**. Decoded Main10 retains all four low-bit classes; Rec.709, audio, orientation, alpha, PNG and original checks pass. Six ENGINE 01 source SHA-256 hashes were rechecked unchanged. Existing AppIntents/AVFoundation diagnostic messages remain; no new test failure.
+
+### Delivery and bounded-work evidence
+
+Same M1/16 GiB, macOS 26.5.2/Xcode 26.6, Release. Re-ran the already-built pre-change continuous test **before rebuilding**: zero during-motion deliveries in all four cases, final pixels equal. Revised measurement uses those exact frozen P8110319 source/analysis/grade recipes, 40 exposure changes of 0.002, three repeats per case. After values below are medians of the three per-stream results; before is the same-session single reproduction. Times are milliseconds. Observers record publication and fingerprint materialized pixels; these are **model proxies, not displayed frames/FPS**. Nominal sleep spacing includes observer/run-loop overhead.
+
+| Grade / input period | During-motion distinct publications, before → after | First publication | Publication interval | Input stop → final 900, before → after | Release → 1800, before → after |
+|---|---:|---:|---:|---:|---:|
+| Moderate / 10 ms | 0 → 14 | 11.1 | 34.6 | 69.2 → 32.8 | 30.2 → 33.1 |
+| Moderate / 40 ms | 0 → 39 | 10.6 | 45.1 | 50.7 → 14.4 | 33.7 → 41.7 |
+| Demanding / 10 ms | 0 → 14 (range 13–14) | 13.1 | 34.1 | 57.1 → 32.2 | 34.5 → 36.4 |
+| Demanding / 40 ms | 0 → 39 | 10.3 | 44.9 | 55.4 → 15.2 | 37.5 → 44.0 |
+
+Each 10 ms stream started **15** drag renders and coalesced **25/40** inputs; 40 ms streams started **40**, coalescing zero. Every stream then delivered one final 1800-pixel image. Interval p95 across individual streams was **35.4–38.8 ms** at 10 ms input and **47.7–49.1 ms** at 40 ms. Final 900- and 1800-pixel materialized sRGB RGBA8 pixels match the current shared renderer exactly in maintained tests; frozen-recipe measurement also checks final 900 pixels. Concurrent photo render calls peaked at **one**, including cancelled held work across project/source changes. The pending slot stores only the newest request; replaced pending recipes never start.
+
+Three additional demanding **300-event** streams delivered **103–105** distinct previews before the final input, started **105–107** drag renders and coalesced **193–195** inputs each. Their median intervals stayed **34.3 ms**; sampled process footprint settled at **492.05 → 492.17 → 492.21 MiB** after release. Across all measured phases footprint observations were roughly **356–591 MiB**. CPU time was **160–211 ms** per fast 40-event stream, **552–679 ms** per slow stream and **1.42–1.56 s** per sustained stream, including test fingerprint/materialization overhead. These short rounds establish bounded scheduling, not a long-session leak, energy or GPU-occupancy guarantee. Useful intermediate rendering necessarily does more work than the starving baseline.
+
+### Adapter cost, practical UI and limits
+
+Source-cache-hit adapter medians/p95, three warmups and 20 samples, using the same frozen recipes and timing boundary as ENGINE 01 (pool drainage excluded):
+
+| Grade / size | ENGINE 01 median / p95 ms | ENGINE 02 median / p95 ms |
+|---|---:|---:|
+| Moderate / 900 | 7.52 / 9.77 | 8.82 / 10.85 |
+| Moderate / 1800 | 27.05 / 46.84 | 41.69 / 57.23 |
+| Demanding / 900 | 8.36 / 9.48 | 15.61 / 17.24 |
+| Demanding / 1800 | 26.14 / 28.67 | 47.35 / 51.11 |
+
+**No adapter/GPU speedup is claimed.** Adapter code is unchanged; source/profile/size/sample count match, but process/cache history and system load were uncontrolled. The first new probe also included pool drainage and was corrected in a separate focused run; both raw files are retained with that distinction. Higher adapter times remain a performance limitation. Whole-suite time also rose from 76.6 s: the unchanged full-clip orientation test took 40.9 vs 22.2 s and Main10 export 19.7 vs 11.6 s. These unpaired runs do not establish a cause or a video improvement. No render quality or algorithm was changed to compensate.
+
+Computer Use accessed only the Release editor. Imported P8110319, stepped Advanced Exposure to +0.60, switched to Easy, moved Water Color to +40 and used Undo to +20; screenshots in the task conversation confirm visible image/setting updates. Import-time AX timeouts resolved with a fresh state query; pointer drags did not reliably change the controls. **Continuous pointer/display pacing, flicker and true dropped display frames remain unverified**; timed model tests establish the starvation fix. No macOS 15 execution or new GPU occupancy/thermal profiling was performed.
+
+Evidence: `/tmp/defract-engine02/` contains the same-session baseline, frozen recipes, raw input/render-start/render-end/publication CSVs, three-repeat/sustained summaries, matched adapter samples, one reusable optional probe, build logs, focused/full xcresults and reproduction notes. Temporary extensions were removed; the final maintained test file is byte-identical to the full-suite input. Handoff remains only the task and active master plan. Initial disk exhaustion blocked writes/builds until the user freed space; no unrelated files/media were removed.
+
+**Stop after ENGINE 02.** Recommend ENGINE 03 investigate the already-measured shared spatial protection/local Clarity graph and resource costs under changing inputs, retaining native artifact/detail/alpha and decoded-output checks. The adapter/export variability above warrants controlled cache/load measurements there; no such production optimization was begun here.
 
 ## ENGINE 01 — audit baseline
 
@@ -59,7 +99,7 @@ Inspected the baseline sheets, decoded H.264/Main10 frames, native noisy/detail/
 2. **Spatial graph/protection/local Clarity.** Measured kernel cost and 20–62 uncached passes establish meaningful work. Investigate redundant input/constant-field preparation and the 5×5 protection kernel before changing math; repeated neighboring transfer conversions are a source-level hypothesis, not a traced instruction bottleneck. Guided-filter rewrites carry higher artifact/detail risk. Validate native fixed crops, alpha/ordering and decoded outputs under changing inputs, not only hot repeated frames.
 3. **Video startup/transport/composition lifetime.** Decode, startup variance, memory and discarded composition construction warrant matched profiling. Coalescing may help edit bursts; current measurements do not justify a new renderer, direct-Metal display stack or texture pool. Separate cached source analysis from frame delivery and prove a user-facing benefit before altering this boundary.
 
-**ENGINE 01 stops here.** No ENGINE 02 implementation was started.
+**At ENGINE 01 completion**, no production optimization had started. ENGINE 02 results above supersede the photo-scheduling recommendation.
 
 ## Prior Adaptive Easy TASK 07
 

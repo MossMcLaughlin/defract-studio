@@ -4,9 +4,157 @@ import ImageIO
 import CryptoKit
 import Vision
 import AppKit
+import Combine
 import EditorCore
 
 final class MediaIntegrationTests: XCTestCase {
+    @MainActor func testPhotoPreviewPublishesDuringContinuousEdits() async throws {
+        let url = fixtures.appendingPathComponent("test_media/photos/P8110319.JPG")
+        let original = try checksum(url)
+        var base = try await workflowRecipe("photos/P8110319.JPG")
+        base.noiseAnalysis = try await SourceNoiseAnalysis.analyze(url: url, recipe: base,
+            identity: SourceNoiseAnalysis.identity(recipe: base, url: url))
+        base.renderWithAnalysis = true
+        base.color.setEasy({ $0.waterColor = 40; $0.colorRecovery = 40; $0.light = 30; $0.visibility = 40 },
+                           observations: SourceObservations(recipe: base))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for demanding in [false, true] {
+            var recipe = base
+            if demanding {
+                recipe.color.setEffective(.clarity, to: 60); recipe.color.setEffective(.dehaze, to: 50)
+                recipe.detail.colorNoise = 60; recipe.detail.luminanceNoise = 25; recipe.detail.sharpening = 60
+            }
+            let probe = PhotoPreviewRenderProbe()
+            let model = EditorModel(store: ProjectStore(directory: folder), renderPhoto: { try probe.render($0, $1, $2, $3) })
+            model.items = [EditHistory(recipe)]; model.select(recipe.id)
+            var deliveries: [PhotoPreviewDelivery] = []
+            let subscription = model.$image.compactMap { $0 }.sink { deliveries.append(PhotoPreviewDelivery($0)) }
+            defer { subscription.cancel() }
+            try await workflowWait { model.image != nil }
+            for period in [10, 40] {
+                let first = deliveries.count, calls = probe.records.count, start = CFAbsoluteTimeGetCurrent()
+                var last = start
+                model.beginGesture()
+                for step in 0..<40 {
+                    last = CFAbsoluteTimeGetCurrent()
+                    model.change { $0.color.setEffective(.exposure, to: recipe.color.effective[.exposure] + Double(step) * 0.01) }
+                    try await Task.sleep(for: .milliseconds(period))
+                }
+                let during = deliveries.dropFirst(first).filter { $0.time <= last && $0.longEdge == 900 }
+                XCTAssertGreaterThan(during.count, 2)
+                XCTAssertGreaterThan(Set(during.map(\.fingerprint)).count, 2)
+                let expected = try MediaIO.photoPreviewCGImage(url: url, recipe: XCTUnwrap(model.draft), maxPixelSize: 900)
+                let fingerprint = SHA256.hash(data: PhotoPreviewDelivery.pixels(expected, size: CGSize(width: 64, height: 64)))
+                try await workflowWait { deliveries.last?.longEdge == 900 && deliveries.last?.fingerprint == fingerprint }
+                let final = try XCTUnwrap(deliveries.last)
+                XCTAssertEqual(PhotoPreviewDelivery.pixels(try XCTUnwrap(model.image?.cgImage(forProposedRect: nil, context: nil, hints: nil))), PhotoPreviewDelivery.pixels(expected))
+                let end = CFAbsoluteTimeGetCurrent(); model.endGesture()
+                try await workflowWait { deliveries.dropFirst(first).contains { $0.time >= end && $0.longEdge == 1800 } }
+                let idle = try XCTUnwrap(deliveries.last)
+                let expectedIdle = try MediaIO.photoPreviewCGImage(url: url, recipe: XCTUnwrap(model.draft), maxPixelSize: 1800)
+                XCTAssertEqual(PhotoPreviewDelivery.pixels(try XCTUnwrap(model.image?.cgImage(forProposedRect: nil, context: nil, hints: nil))), PhotoPreviewDelivery.pixels(expectedIdle))
+                XCTAssertEqual(probe.maximumActive, 1)
+                let count = probe.records.count - calls
+                print("ENGINE02_CONTINUOUS demanding=\(demanding) period=\(period) during=\(during.count) renders=\(count) first_ms=\(((during.first?.time ?? start)-start)*1000) final900_ms=\((final.time-last)*1000) idle1800_ms=\((idle.time-end)*1000)")
+            }
+            XCTAssertNil(model.error)
+        }
+        XCTAssertEqual(try checksum(url), original)
+    }
+
+    @MainActor func testPhotoPreviewBoundsAndInvalidatesSourceAndWorkspace() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let a = try await previewRecipe("photos/P8110319.JPG"), b = try await previewRecipe("photos/P8170533.JPG")
+        let probe = PhotoPreviewRenderProbe()
+        defer { probe.release() }
+        let model = EditorModel(store: ProjectStore(directory: folder), renderPhoto: { try probe.render($0, $1, $2, $3) })
+        model.items = [a, b].map(EditHistory.init); model.select(a.id)
+        try await workflowWait { model.image != nil }
+        var deliveries: [PhotoPreviewDelivery] = []
+        let subscription = model.$image.compactMap { $0 }.sink { deliveries.append(PhotoPreviewDelivery($0)) }
+        defer { subscription.cancel() }
+        probe.holdNext(); model.beginGesture(); model.change { $0.color.setEffective(.exposure, to: 0.2) }
+        try await workflowWait { probe.heldCount == 1 }
+        for step in 0..<40 { model.change { $0.color.setEffective(.exposure, to: Double(step) * 0.01) } }
+        XCTAssertEqual(probe.active, 1)
+        model.select(b.id)
+        let switched = deliveries.count
+        XCTAssertNil(model.image)
+        probe.release()
+        try await workflowWait { model.image?.size.width == 1800 }
+        XCTAssertTrue(deliveries.dropFirst(switched).allSatisfy { $0.width == 1800 && $0.height == 1350 })
+        XCTAssertEqual(probe.maximumActive, 1)
+        XCTAssertFalse(probe.records.contains { $0.source == a.id && $0.exposure == 0.39 })
+
+        probe.holdNext(); model.beginGesture(); model.change { $0.color.setEffective(.exposure, to: 0.4) }
+        try await workflowWait { probe.heldCount == 2 }
+        let project = folder.appendingPathComponent("Queued.defractproject")
+        try model.saveProject(to: project) // Finishes the gesture and requests the final quality.
+        model.newProject(); XCTAssertNil(model.image)
+        model.openProject(project)
+        let opened = deliveries.count
+        probe.release()
+        try await workflowWait { deliveries.count > opened }
+        XCTAssertTrue(deliveries.dropFirst(opened).allSatisfy { $0.longEdge == 1800 })
+        XCTAssertEqual(model.draft?.id, b.id)
+        XCTAssertEqual(model.draft?.color.effective[.exposure], 0.4)
+        XCTAssertEqual(probe.maximumActive, 1)
+        XCTAssertNil(model.error)
+    }
+
+    @MainActor func testPhotoPreviewShortStepMasksAndUndo() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var recipe = try await previewRecipe("photos/P8110319.JPG")
+        var mask = EditMask(name: "Local", kind: .radial); mask.adjustment[.exposure] = 0.25
+        recipe.masks = [mask]
+        let probe = PhotoPreviewRenderProbe()
+        defer { probe.release() }
+        let model = EditorModel(store: ProjectStore(directory: folder), renderPhoto: { try probe.render($0, $1, $2, $3) })
+        model.items = [EditHistory(recipe)]; model.select(recipe.id)
+        var deliveries: [PhotoPreviewDelivery] = []
+        let subscription = model.$image.compactMap { $0 }.sink { deliveries.append(PhotoPreviewDelivery($0)) }
+        defer { subscription.cancel() }
+        try await workflowWait { model.image != nil }
+        let first = deliveries.count, t = CFAbsoluteTimeGetCurrent()
+        model.beginGesture(); model.setEasy { $0.waterColor = 25 }
+        try await workflowWait { deliveries.count > first }
+        XCTAssertEqual(deliveries.last?.longEdge, 900)
+        XCTAssertLessThan(deliveries.last!.time - t, 1)
+        model.endGesture()
+        try await workflowWait { deliveries.last?.longEdge == 1800 }
+        XCTAssertEqual(model.items[0].undoStack.count, 1)
+        let beforeStep = deliveries.count
+        model.change { $0.color.setEffective(.exposure, to: 0.3) }
+        try await workflowWait { deliveries.count > beforeStep }
+        XCTAssertEqual(deliveries.last?.longEdge, 1800)
+
+        probe.holdNext(); model.beginGesture(); model.updateMask { $0.adjustment[.exposure] = 0.7 }
+        try await workflowWait { probe.heldCount == 1 }
+        model.showingOriginal = true; model.refresh(); model.undo()
+        let undo = deliveries.count
+        probe.release()
+        try await workflowWait { deliveries.count > undo }
+        XCTAssertTrue(deliveries.dropFirst(undo).allSatisfy { $0.longEdge == 1800 })
+        model.showingOriginal = false; model.redo()
+        let last = deliveries.count
+        try await workflowWait { deliveries.count > last }
+        let expected = try MediaIO.photoPreviewCGImage(url: URL(fileURLWithPath: recipe.sourcePath), recipe: XCTUnwrap(model.draft), maxPixelSize: 1800)
+        XCTAssertEqual(PhotoPreviewDelivery.pixels(try XCTUnwrap(model.image?.cgImage(forProposedRect: nil, context: nil, hints: nil))), PhotoPreviewDelivery.pixels(expected))
+        XCTAssertEqual(model.draft?.masks.first?.adjustment[.exposure], 0.7)
+        XCTAssertEqual(probe.maximumActive, 1)
+        XCTAssertNil(model.error)
+    }
+
+    @MainActor private func previewRecipe(_ path: String) async throws -> EditRecipe {
+        var recipe = try await workflowRecipe(path)
+        recipe.noiseAnalysis = NoiseAnalysis(identity: try SourceNoiseAnalysis.identity(recipe: recipe, url: URL(fileURLWithPath: recipe.sourcePath)), chromaSigma: 0, luminanceSigma: 0, confidence: 1, validTiles: 12, frameCount: 1)
+        recipe.renderWithAnalysis = true
+        return recipe
+    }
+
     func testShallowWaterSignedResponseAndDecodedExport() async throws {
         for path in ["photos/B663700C-50E6-4C26-B95F-25C7E5F271E9.JPG", "videos/GX011176.MP4"] {
             let url = fixtures.appendingPathComponent("test_media/" + path)
@@ -1631,5 +1779,56 @@ private actor SourceAnalysisCalls {
         let result = try await SourceNoiseAnalysis.analyze(url: url, recipe: recipe, identity: identity)
         timings.append((url.lastPathComponent, (CFAbsoluteTimeGetCurrent() - start) * 1000))
         return result
+    }
+}
+
+private struct PhotoPreviewDelivery {
+    let time: Double
+    let width: Int
+    let height: Int
+    let fingerprint: SHA256.Digest
+    var longEdge: Int { max(width, height) }
+    init(_ image: NSImage) {
+        time = CFAbsoluteTimeGetCurrent()
+        let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        width = cg.width; height = cg.height
+        fingerprint = SHA256.hash(data: Self.pixels(cg, size: CGSize(width: 64, height: 64)))
+    }
+    static func pixels(_ image: CGImage, size: CGSize? = nil) -> Data {
+        let w = Int(size?.width ?? CGFloat(image.width)), h = Int(size?.height ?? CGFloat(image.height))
+        var bytes = Data(count: w * h * 4)
+        bytes.withUnsafeMutableBytes {
+            let c = CGContext(data: $0.baseAddress!, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            c.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        return bytes
+    }
+}
+
+private final class PhotoPreviewRenderProbe: @unchecked Sendable {
+    struct Record { let source: UUID; let exposure: Double; let size: Int; let start: Double; var end: Double? }
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private var hold = false
+    private var values: [Record] = []
+    private var running = 0, peak = 0, held = 0
+    var records: [Record] { lock.withLock { values } }
+    var active: Int { lock.withLock { running } }
+    var maximumActive: Int { lock.withLock { peak } }
+    var heldCount: Int { lock.withLock { held } }
+    func holdNext() { lock.withLock { hold = true } }
+    func release() { gate.signal() }
+    func render(_ url: URL, _ recipe: EditRecipe, _ mask: UUID?, _ size: Int) throws -> CGImage {
+        let (index, shouldHold) = lock.withLock { () -> (Int, Bool) in
+            let index = values.count
+            values.append(Record(source: recipe.id, exposure: recipe.color.effective[.exposure], size: size, start: CFAbsoluteTimeGetCurrent()))
+            running += 1; peak = max(peak, running)
+            let pause = hold; hold = false; if pause { held += 1 }
+            return (index, pause)
+        }
+        defer { lock.withLock { values[index].end = CFAbsoluteTimeGetCurrent(); running -= 1 } }
+        if shouldHold { _ = gate.wait(timeout: .now() + 5) }
+        return try MediaIO.photoPreviewCGImage(url: url, recipe: recipe, selectedMaskID: mask, maxPixelSize: size)
     }
 }

@@ -42,9 +42,16 @@ final class EditorModel: ObservableObject {
 
     private let store: ProjectStore
     private let analyzeSource: @Sendable (URL, EditRecipe, NoiseAnalysisIdentity) async throws -> NoiseAnalysis
+    private let renderPhoto: @Sendable (URL, EditRecipe, UUID?, Int) throws -> CGImage
     private var renderingRevision = 0
     private var gestureStart: EditRecipe?
     private var previewTask: Task<Void, Never>?
+    private var photoPreviewTimer: Task<Void, Never>?
+    private var pendingPhotoPreview: PhotoPreviewRequest?
+    private var latestPhotoPreview: PhotoPreviewRequest?
+    private var photoPreviewGeneration = 0
+    private var photoGesture = 0
+    private var lastPhotoPreviewStart: ContinuousClock.Instant?
     private var subjectTask: Task<Data, Error>?
     private var exportTask: Task<Void, Never>?
     private var photoExportTask: Task<Void, Error>?
@@ -59,8 +66,12 @@ final class EditorModel: ObservableObject {
     init(store: ProjectStore? = nil,
          analyzeSource: @escaping @Sendable (URL, EditRecipe, NoiseAnalysisIdentity) async throws -> NoiseAnalysis = {
              try await SourceNoiseAnalysis.analyze(url: $0, recipe: $1, identity: $2)
+         },
+         renderPhoto: @escaping @Sendable (URL, EditRecipe, UUID?, Int) throws -> CGImage = {
+             try MediaIO.photoPreviewCGImage(url: $0, recipe: $1, selectedMaskID: $2, maxPixelSize: $3)
          }) {
         self.analyzeSource = analyzeSource
+        self.renderPhoto = renderPhoto
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.store = store ?? ProjectStore(directory: support.appendingPathComponent("PhotoVideoEditor/Projects"))
         do {
@@ -92,7 +103,7 @@ final class EditorModel: ObservableObject {
         workspaceRevision += 1
         renderingRevision += 1
         cancelAnalysis()
-        previewTask?.cancel(); subjectTask?.cancel()
+        cancelPhotoPreview(); subjectTask?.cancel()
         colorProbeTasks.forEach { $0.cancel() }; colorProbeTasks.removeAll()
         player?.pause(); player = nil; image = nil; draft = nil; items = []
         selectedMaskID = nil; previewSourcePath = nil; sourceSize = .zero
@@ -113,7 +124,7 @@ final class EditorModel: ObservableObject {
     }
 
     @discardableResult func saveProject(to destination: URL) throws -> Bool {
-        finishGesture()
+        if finishGesture() { refresh() }
         scheduleNoiseAnalysisIfNeeded()
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         let file = ProjectFile(items: items.map { EditHistory($0.current) }, selectedID: selectedID)
@@ -138,7 +149,7 @@ final class EditorModel: ObservableObject {
     }
 
     func confirmTransition() -> Bool {
-        finishGesture()
+        if finishGesture() { refresh() }
         guard projectDirty || autosaveFailed else { return true }
         let alert = NSAlert(); alert.messageText = "Save changes to \(projectName)?"
         alert.informativeText = "Your project edits and imported file references will be lost if discarded. Original media will remain untouched."
@@ -275,7 +286,7 @@ final class EditorModel: ObservableObject {
         let previousPlayer = changedSource ? player : nil
         if changedSource {
             cancelAnalysis()
-            previewTask?.cancel()
+            cancelPhotoPreview()
         }
         draft = history.current
         selectedMaskID = history.current.masks.first?.id
@@ -291,7 +302,9 @@ final class EditorModel: ObservableObject {
 
     func toggleCropEditing() { cropEditing.toggle(); refresh() }
 
-    func beginGesture() { if gestureStart == nil { gestureStart = draft } }
+    func beginGesture() {
+        if gestureStart == nil { gestureStart = draft; photoGesture += 1 }
+    }
     func setEasy(_ update: (inout EasySettings) -> Void) {
         guard let current = draft, let snapshot = gestureStart ?? draft else { return }
         let sameSource = snapshot.id == current.id && snapshot.sourcePath == current.sourcePath
@@ -307,10 +320,11 @@ final class EditorModel: ObservableObject {
         refresh()
     }
 
-    private func finishGesture() {
-        guard gestureStart != nil else { return }
+    @discardableResult private func finishGesture() -> Bool {
+        guard gestureStart != nil else { return false }
         commit()
         gestureStart = nil
+        return true
     }
 
     func change(_ update: (inout EditRecipe) -> Void) {
@@ -511,13 +525,111 @@ final class EditorModel: ObservableObject {
         return confirmTransition()
     }
 
+    private struct PhotoPreviewRequest {
+        var recipe: EditRecipe
+        var overlayID: UUID?
+        var revision: Int
+        var workspace: Int
+        var gesture: Int
+        var interactive: Bool
+        var original: Bool
+        var cropEditing: Bool
+        var generation = 0
+
+        // Only ordered snapshots of this same active gesture may make intermediate progress.
+        // Source, presentation, geometry, mask topology and render-evidence changes invalidate it.
+        func continues(_ previous: Self) -> Bool {
+            interactive && previous.interactive && gesture == previous.gesture
+                && workspace == previous.workspace && recipe.id == previous.recipe.id
+                && recipe.sourcePath == previous.recipe.sourcePath
+                && recipe.sourceColor?.analysisInterpretation == previous.recipe.sourceColor?.analysisInterpretation
+                && recipe.rendererVersion == previous.recipe.rendererVersion
+                && recipe.sourceFileSize == previous.recipe.sourceFileSize
+                && original == previous.original && cropEditing == previous.cropEditing
+                && overlayID == previous.overlayID && recipe.geometry == previous.recipe.geometry
+                && recipe.outputFrame == previous.recipe.outputFrame
+                && RenderPlan(recipe: recipe).noiseAnalysis == RenderPlan(recipe: previous.recipe).noiseAnalysis
+                && recipe.masks.count == previous.recipe.masks.count
+                && zip(recipe.masks, previous.recipe.masks).allSatisfy {
+                    $0.id == $1.id && $0.kind == $1.kind && $0.enabled == $1.enabled && $0.inverted == $1.inverted
+                }
+        }
+    }
+
+    private func cancelPhotoPreview() {
+        photoPreviewGeneration += 1
+        pendingPhotoPreview = nil
+        latestPhotoPreview = nil
+        photoPreviewTimer?.cancel()
+        photoPreviewTimer = nil
+        lastPhotoPreviewStart = nil
+        // Cancellation can skip queued work, but a synchronous CI render must finish.
+        // Retain its occupied slot until completion, even across selection/project changes.
+        previewTask?.cancel()
+    }
+
+    private func enqueuePhotoPreview(_ request: PhotoPreviewRequest) {
+        var request = request
+        if latestPhotoPreview.map({ !request.continues($0) }) ?? true {
+            cancelPhotoPreview()
+        }
+        request.generation = photoPreviewGeneration
+        latestPhotoPreview = request
+        pendingPhotoPreview = request
+        startPhotoPreviewIfNeeded()
+    }
+
+    private func startPhotoPreviewIfNeeded() {
+        guard previewTask == nil, photoPreviewTimer == nil, let next = pendingPhotoPreview else { return }
+        // Leading edge is immediate. Subsequent starts are paced, not debounced: new input
+        // replaces the pending snapshot without restarting this clock or cancelling a render.
+        if next.interactive, let start = lastPhotoPreviewStart {
+            let deadline = start.advanced(by: .milliseconds(33))
+            if ContinuousClock.now < deadline {
+                photoPreviewTimer = Task { [weak self] in
+                    do { try await Task.sleep(until: deadline, clock: .continuous) }
+                    catch { return }
+                    guard !Task.isCancelled, let self else { return }
+                    self.photoPreviewTimer = nil
+                    self.startPhotoPreviewIfNeeded()
+                }
+                return
+            }
+        }
+        pendingPhotoPreview = nil
+        lastPhotoPreviewStart = .now
+        let render = renderPhoto
+        previewTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = Result {
+                try Task.checkCancellation()
+                return try render(URL(fileURLWithPath: next.recipe.sourcePath), next.recipe,
+                                  next.overlayID, next.interactive ? 900 : 1800)
+            }
+            await self?.finishPhotoPreview(next, result: result)
+        }
+    }
+
+    private func finishPhotoPreview(_ request: PhotoPreviewRequest, result: Result<CGImage, Error>) {
+        previewTask = nil
+        if let latest = latestPhotoPreview, request.generation == latest.generation,
+           request.generation == photoPreviewGeneration,
+           (request.interactive ? gestureStart != nil && request.gesture == photoGesture : request.revision == renderingRevision) {
+            switch result {
+            case .success(let cg): image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            case .failure(let failure):
+                if !(failure is CancellationError), request.revision == renderingRevision { error = failure.localizedDescription }
+            }
+        }
+        startPhotoPreviewIfNeeded()
+    }
+
     func refresh() {
         guard let recipe = draft else { return }
         renderingRevision += 1
         let revision = renderingRevision
         let url = URL(fileURLWithPath: recipe.sourcePath)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            previewTask?.cancel()
+            cancelPhotoPreview()
             image = nil
             player?.pause()
             player = nil
@@ -534,23 +646,12 @@ final class EditorModel: ObservableObject {
                 sourceSize = (try? MediaIO.photoImage(url: url).extent.size) ?? .zero
                 previewSourcePath = url.path
             }
-            previewTask?.cancel()
             let overlayID = overlayVisible && maskPanelActive && !cropEditing && !showingOriginal ? selectedMaskID : nil
-            let interactive = gestureStart != nil
-            previewTask = Task.detached(priority: .userInitiated) {
-                do {
-                    if interactive { try await Task.sleep(for: .milliseconds(35)) }
-                    try Task.checkCancellation()
-                    let cg = try MediaIO.photoPreviewCGImage(url: url, recipe: renderRecipe, selectedMaskID: overlayID, maxPixelSize: interactive ? 900 : 1800)
-                    await MainActor.run {
-                        guard revision == self.renderingRevision else { return }
-                        self.image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-                    }
-                } catch {
-                    await MainActor.run { if revision == self.renderingRevision { self.error = error.localizedDescription } }
-                }
-            }
+            enqueuePhotoPreview(PhotoPreviewRequest(recipe: renderRecipe, overlayID: overlayID,
+                revision: revision, workspace: workspaceRevision, gesture: photoGesture,
+                interactive: gestureStart != nil, original: showingOriginal, cropEditing: cropEditing))
         } else {
+            cancelPhotoPreview()
             image = nil
             let overlayID = overlayVisible && maskPanelActive && !cropEditing && !showingOriginal ? selectedMaskID : nil
             let wasPlaying = player?.rate ?? 0 > 0
