@@ -39,8 +39,6 @@ struct EditorView: View {
     @State private var pan = CGSize.zero
     @State private var panAtDragStart: CGSize?
     @State private var confirmReset = false
-    @State private var painting = false
-    @State private var hoverLocation: CGPoint?
     @State private var showingEasyHelp = false
 
     var body: some View {
@@ -77,7 +75,6 @@ struct EditorView: View {
         .onAppear { model.maskPanelActive = inspectorTab == "Masks"; model.refresh() }
         .onChange(of: model.workspaceRevision) { _, _ in
             zoom = 1; pan = .zero; panAtDragStart = nil
-            painting = false; hoverLocation = nil
         }
         .sheet(isPresented: $model.exportSheetRequested) { ExportSheet(model: model) }
         .background(WindowCloseObserver(model: model).frame(width: 0, height: 0))
@@ -192,42 +189,24 @@ struct EditorView: View {
                             .clipped()
                         if model.cropEditing { CropOverlay(model: model) }
                         else if inspectorTab == "Masks", model.selectedMask?.kind == .linear || model.selectedMask?.kind == .radial {
-                            GradientOverlay(model: model)
-                        }
-                        else if inspectorTab == "Masks", model.kind == .photo,
-                           model.selectedMask?.kind == .brush || model.selectedMask?.kind == .subject {
-                            Color.clear.contentShape(Rectangle())
-                                .onContinuousHover { phase in
-                                    switch phase {
-                                    case .active(let location): hoverLocation = location
-                                    case .ended: hoverLocation = nil
-                                    }
-                                }
-                                .gesture(DragGesture(minimumDistance: 0)
-                                    .onChanged { value in
-                                        guard let point = brushPoint(value.location, viewSize: geometry.size, imageSize: image.size) else { return }
-                                        if !painting { model.beginStroke(at: point); painting = true }
-                                        else { model.extendStroke(to: point) }
-                                    }
-                                    .onEnded { _ in if painting { model.endStroke(); painting = false } })
-                            if let hoverLocation {
-                                Circle().stroke(.white, lineWidth: 1.5)
-                                    .frame(width: brushDiameter(viewSize: geometry.size, imageSize: image.size), height: brushDiameter(viewSize: geometry.size, imageSize: image.size))
-                                    .position(hoverLocation)
-                                    .allowsHitTesting(false)
-                            }
+                            GradientOverlay(model: model, canvasZoom: zoom).scaleEffect(zoom).offset(pan)
+                                .allowsHitTesting(model.maskTool == .edit && !model.temporaryHand)
                         }
                     }
                     .contentShape(Rectangle())
-                    .background(WheelZoomView { delta, location in
-                        changeZoom(by: delta, at: location, viewSize: geometry.size)
-                    })
-                    .simultaneousGesture(DragGesture(minimumDistance: 2).onChanged { value in
-                        guard zoom > 1, inspectorTab != "Masks", !model.cropEditing else { return }
-                        if panAtDragStart == nil { panAtDragStart = pan }
-                        let start = panAtDragStart ?? .zero
-                        pan = constrainedPan(CGSize(width: start.width + value.translation.width, height: start.height + value.translation.height), viewSize: geometry.size, imageSize: image.size)
-                    }.onEnded { _ in panAtDragStart = nil })
+                    .overlay {
+                        if let recipe = model.draft, !model.cropEditing {
+                            PhotoCanvasInput(model: model,
+                                projection: CanvasProjection(sourceSize: model.sourceSize, geometry: recipe.geometry,
+                                    frame: recipe.outputFrame, viewSize: geometry.size, zoom: zoom, pan: pan),
+                                masks: inspectorTab == "Masks",
+                                onPan: { proposed in
+                                    pan = constrainedPan(proposed, viewSize: geometry.size, imageSize: image.size)
+                                }, onScroll: { delta, location in
+                                    changeZoom(by: delta, at: location, viewSize: geometry.size)
+                                })
+                        }
+                    }
                     .onChange(of: geometry.size) { _, size in
                         pan = constrainedPan(pan, viewSize: size, imageSize: image.size)
                     }
@@ -339,24 +318,6 @@ struct EditorView: View {
         .background(EditorTheme.panel)
     }
 
-    private func brushPoint(_ location: CGPoint, viewSize: CGSize, imageSize: NSSize) -> NormalizedPoint? {
-        guard let recipe = model.draft, model.sourceSize.width > 0, model.sourceSize.height > 0,
-              imageSize.width > 0, imageSize.height > 0 else { return nil }
-        let scale = min(viewSize.width / imageSize.width, viewSize.height / imageSize.height) * zoom
-        let width = imageSize.width * scale
-        let height = imageSize.height * scale
-        let u = (location.x - pan.width - (viewSize.width - width) / 2) / width
-        let v = (location.y - pan.height - (viewSize.height - height) / 2) / height
-        guard (0...1).contains(u), (0...1).contains(v) else { return nil }
-        let geometrySize = recipe.geometry.outputSize(for: model.sourceSize)
-        let outputPoint = recipe.outputFrame?.inputPoint(fromOutputNormalized: NormalizedPoint(u, v), inputSize: geometrySize)
-            ?? NormalizedPoint(u, v)
-        guard (0...1).contains(outputPoint.x), (0...1).contains(outputPoint.y) else { return nil }
-        let point = recipe.geometry.sourcePoint(fromOutputNormalized: outputPoint, sourceSize: model.sourceSize)
-        guard (0...1).contains(point.x), (0...1).contains(point.y) else { return nil }
-        return point
-    }
-
     private func resetZoom() { zoom = 1; pan = .zero; panAtDragStart = nil }
 
     private func constrainedPan(_ proposed: CGSize, viewSize: CGSize, imageSize: NSSize) -> CGSize {
@@ -374,23 +335,6 @@ struct EditorView: View {
         let proposed = CGSize(width: (pan.width - (location.x - viewSize.width / 2)) * factor + (location.x - viewSize.width / 2),
                               height: (pan.height - (location.y - viewSize.height / 2)) * factor + (location.y - viewSize.height / 2))
         pan = zoom == 1 ? .zero : constrainedPan(proposed, viewSize: viewSize, imageSize: image.size)
-    }
-
-    private func brushDiameter(viewSize: CGSize, imageSize: NSSize) -> CGFloat {
-        guard let recipe = model.draft, model.sourceSize.width > 0, imageSize.width > 0 else { return 10 }
-        let output = recipe.geometry.outputSize(for: model.sourceSize)
-        let center = NormalizedPoint(0.5, 0.5)
-        let edge = NormalizedPoint(0.5 + model.brushSize * min(model.sourceSize.width, model.sourceSize.height) / (2 * model.sourceSize.width), 0.5)
-        var displayedCenter = recipe.geometry.outputPoint(fromSourceNormalized: center, sourceSize: model.sourceSize)
-        var displayedEdge = recipe.geometry.outputPoint(fromSourceNormalized: edge, sourceSize: model.sourceSize)
-        if let frame = recipe.outputFrame {
-            displayedCenter = frame.outputPoint(fromInputNormalized: displayedCenter, inputSize: output)
-            displayedEdge = frame.outputPoint(fromInputNormalized: displayedEdge, inputSize: output)
-        }
-        let scale = min(viewSize.width / imageSize.width, viewSize.height / imageSize.height) * zoom
-        let dx = (displayedEdge.x - displayedCenter.x) * imageSize.width
-        let dy = (displayedEdge.y - displayedCenter.y) * imageSize.height
-        return max(4, 2 * hypot(dx, dy) * scale)
     }
 
     private var easyInspector: some View {
@@ -421,6 +365,31 @@ struct EditorView: View {
                        description: "Brighten and balance the overall exposure.")
             easySlider("Visibility", \.visibility, range: 0...100,
                        description: "Improve clarity and distance by reducing haze.")
+            if model.kind == .photo {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Button("Select Subject (Beta)") { model.detectSubject(easy: true) }
+                            .disabled(model.detectingSubject)
+                        if model.detectingSubject {
+                            ProgressView().controlSize(.small)
+                            Button("Stop") { model.cancelSubject() }.buttonStyle(.plain)
+                        }
+                    }
+                    if let subject = model.easySubject {
+                        InspectorSliderRow(title: "Enhance Subject", value: String(format: "%+.0f", subject.subjectEnhancement ?? 0),
+                            selection: Binding(get: { model.easySubject?.subjectEnhancement ?? 0 }, set: { model.setEnhanceSubject($0) }),
+                            range: -100...100, onEditingChanged: { editing in editing ? model.beginGesture() : model.endGesture() },
+                            accessibilityLabel: "Enhance Subject")
+                        HStack {
+                            Text("Depth"); Spacer()
+                            Button("Reset") { model.setEnhanceSubject(0) }.buttonStyle(.plain).foregroundStyle(EditorTheme.gold)
+                            Spacer(); Text("Lift")
+                        }.font(EditorTheme.helper).foregroundStyle(EditorTheme.secondaryText)
+                        Text("Refine or remove the selection in Masks. Manual local adjustments are preserved.")
+                            .font(EditorTheme.helper).foregroundStyle(EditorTheme.secondaryText)
+                    }
+                }
+            }
             if model.draft?.color.manualDelta.isNeutral == false {
                 Text(shownManualHelp ? "Customized in Advanced" : "Manual refinements are preserved when you change Easy controls. Start with Easy and finish with Advanced.")
                     .font(EditorTheme.helper).foregroundStyle(EditorTheme.secondaryText)
@@ -730,21 +699,6 @@ struct PlayerView: NSViewRepresentable {
     let player: AVPlayer
     func makeNSView(context: Context) -> AVPlayerView { AVPlayerView() }
     func updateNSView(_ view: AVPlayerView, context: Context) { view.player = player; view.controlsStyle = .none }
-}
-
-struct WheelZoomView: NSViewRepresentable {
-    let onScroll: (CGFloat, CGPoint) -> Void
-
-    func makeNSView(context: Context) -> WheelView { WheelView() }
-    func updateNSView(_ view: WheelView, context: Context) { view.onScroll = onScroll }
-
-    final class WheelView: NSView {
-        var onScroll: ((CGFloat, CGPoint) -> Void)?
-        override func scrollWheel(with event: NSEvent) {
-            let point = convert(event.locationInWindow, from: nil)
-            onScroll?(event.scrollingDeltaY, CGPoint(x: point.x, y: bounds.height - point.y))
-        }
-    }
 }
 
 struct MediaThumbnail: View {

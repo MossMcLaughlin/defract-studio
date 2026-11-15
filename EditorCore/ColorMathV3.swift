@@ -168,8 +168,8 @@ enum ColorRendererV3 {
 public extension CoreRenderer {
     static func renderV3(_ source: CIImage, color: ColorState, masks: [EditMask]) -> CIImage {
         var current = ColorRendererV3.render(source, adjustment: color.effective)
-        for mask in masks where mask.enabled && !mask.adjustment.isNeutral {
-            let local = ColorRendererV3.render(current, adjustment: mask.adjustment)
+        for mask in masks where mask.enabled && !mask.effectiveAdjustment.isNeutral {
+            let local = ColorRendererV3.render(current, adjustment: mask.effectiveAdjustment)
             let alpha = MaskRenderer.alphaImage(for: mask, extent: source.extent)
             current = local.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: current, "inputMaskImage": alpha

@@ -24,9 +24,14 @@ final class EditorModel: ObservableObject {
     @Published var selectedMaskID: UUID?
     @Published var overlayVisible = false
     @Published var maskPanelActive = false
-    @Published var brushOperation: BrushOperation = .add
-    @Published var brushSize = 0.08
-    @Published var brushFeather = 0.5
+    enum MaskTool: String { case edit, hand }
+    @Published var temporaryHand = false
+    @Published var maskTool: MaskTool = .hand { willSet { if newValue != maskTool { finishCanvasGesture() } } }
+    private var activeStroke: (workspace: Int, source: UUID, path: String, mask: UUID, index: Int, geometry: Geometry, frame: OutputFrame?)?
+    var strokeIsActive: Bool { activeStroke != nil }
+    @Published var brushOperation: BrushOperation = .add { willSet { if newValue != brushOperation { endStroke() } } }
+    @Published var brushSize = 0.08 { willSet { if newValue != brushSize { endStroke() } } }
+    @Published var brushFeather = 0.5 { willSet { if newValue != brushFeather { endStroke() } } }
     @Published var detectingSubject = false
     @Published var sourceSize = CGSize.zero
     @Published var cropEditing = false
@@ -45,6 +50,8 @@ final class EditorModel: ObservableObject {
     private let renderPhoto: @Sendable (URL, EditRecipe, UUID?, Int) throws -> CGImage
     private let makeVideoItem: @MainActor (URL, EditRecipe, UUID?) async throws -> AVPlayerItem
     private let makeVideoComposition: @MainActor (AVURLAsset, EditRecipe, UUID?) async throws -> AVVideoComposition
+    private(set) var deliveredPhotoRevision = 0
+    var previewRevision: Int { renderingRevision }
     private var renderingRevision = 0
     private var gestureStart: EditRecipe?
     private var previewTask: Task<Void, Never>?
@@ -61,6 +68,8 @@ final class EditorModel: ObservableObject {
     private var installedVideoPreview: PreviewRequest?
     private var videoPreviewGeneration = 0
     private var lastVideoPreviewStart: ContinuousClock.Instant?
+    private let segmentSubject: @Sendable (URL) async throws -> Data
+    private var subjectGeneration = 0
     private var subjectTask: Task<Data, Error>?
     private var exportTask: Task<Void, Never>?
     private var photoExportTask: Task<Void, Error>?
@@ -73,6 +82,7 @@ final class EditorModel: ObservableObject {
     private var colorProbeTasks: [Task<Void, Never>] = []
 
     init(store: ProjectStore? = nil,
+         segmentSubject: @escaping @Sendable (URL) async throws -> Data = { try VisionMask.foregroundPNG(url: $0) },
          analyzeSource: @escaping @Sendable (URL, EditRecipe, NoiseAnalysisIdentity) async throws -> NoiseAnalysis = {
              try await SourceNoiseAnalysis.analyze(url: $0, recipe: $1, identity: $2)
          },
@@ -85,6 +95,7 @@ final class EditorModel: ObservableObject {
          makeVideoComposition: @escaping @MainActor (AVURLAsset, EditRecipe, UUID?) async throws -> AVVideoComposition = {
              try await MediaIO.videoComposition(asset: $0, recipe: $1, selectedMaskID: $2, previewMaxPixelSize: 1920)
          }) {
+        self.segmentSubject = segmentSubject
         self.analyzeSource = analyzeSource
         self.renderPhoto = renderPhoto
         self.makeVideoItem = makeVideoItem
@@ -120,11 +131,12 @@ final class EditorModel: ObservableObject {
         workspaceRevision += 1
         renderingRevision += 1
         cancelAnalysis()
-        cancelPhotoPreview(); cancelVideoPreview(); subjectTask?.cancel()
+        cancelPhotoPreview(); cancelVideoPreview(); cancelSubject()
         colorProbeTasks.forEach { $0.cancel() }; colorProbeTasks.removeAll()
         player?.pause(); player = nil; image = nil; draft = nil; items = []
+        temporaryHand = false
         selectedMaskID = nil; previewSourcePath = nil; sourceSize = .zero
-        duration = 0; seconds = 0; gestureStart = nil; cropEditing = false
+        duration = 0; seconds = 0; gestureStart = nil; activeStroke = nil; cropEditing = false
         exportPreviewFrame = nil; exportSheetRequested = false; lastExportURL = nil
         projectURL = nil; projectDirty = false; legacyRecovery = false
         missingSources = []; error = nil; autosaveFailed = false
@@ -302,6 +314,9 @@ final class EditorModel: ObservableObject {
         let changedSource = selectedID != id
         let previousPlayer = changedSource ? player : nil
         if changedSource {
+            cancelSubject()
+            temporaryHand = false
+            maskTool = .hand
             cancelAnalysis()
             cancelPhotoPreview()
             cancelVideoPreview()
@@ -339,23 +354,25 @@ final class EditorModel: ObservableObject {
     }
 
     @discardableResult private func finishGesture() -> Bool {
+        activeStroke = nil
         guard gestureStart != nil else { return false }
         commit()
         gestureStart = nil
         return true
     }
 
-    func change(_ update: (inout EditRecipe) -> Void) {
+    func change(adoptingAnalysis: Bool = true, _ update: (inout EditRecipe) -> Void) {
         guard var recipe = draft else { return }
         let previous = recipe
         update(&recipe)
         let sourceChanged = recipe.sourcePath != previous.sourcePath || recipe.videoTrim != previous.videoTrim
             || recipe.sourceColor?.analysisInterpretation != previous.sourceColor?.analysisInterpretation
         if sourceChanged {
+            cancelSubject()
             recipe.noiseAnalysis = nil
             recipe.renderWithAnalysis = false
             cancelAnalysis()
-        } else if recipe.color != previous.color || recipe.detail != previous.detail || recipe.masks != previous.masks {
+        } else if adoptingAnalysis && (recipe.color != previous.color || recipe.detail != previous.detail || recipe.masks != previous.masks) {
             recipe.renderWithAnalysis = (gestureStart ?? previous).noiseAnalysis?.identity.matches(recipe) == true
         }
         draft = recipe
@@ -368,13 +385,19 @@ final class EditorModel: ObservableObject {
 
     var selectedMask: EditMask? { draft?.masks.first { $0.id == selectedMaskID } }
 
-    func selectMask(_ id: UUID) { selectedMaskID = id; refresh() }
+    func selectMask(_ id: UUID) {
+        finishCanvasGesture()
+        selectedMaskID = id
+        maskTool = selectedMask?.kind == .linear || selectedMask?.kind == .radial ? .edit : .hand
+        refresh()
+    }
 
     func addMask(_ kind: MaskKind) {
         guard kind != .subject, kind != .brush || self.kind == .photo else { return }
         let mask = EditMask(name: kind.rawValue.capitalized, kind: kind)
         change { $0.masks.append(mask) }
         selectMask(mask.id)
+        maskTool = .edit
     }
 
     func updateMask(_ update: (inout EditMask) -> Void) {
@@ -386,6 +409,7 @@ final class EditorModel: ObservableObject {
     }
 
     func deleteSelectedMask() {
+        finishCanvasGesture()
         guard let selectedMaskID else { return }
         change { $0.masks.removeAll { $0.id == selectedMaskID } }
         self.selectedMaskID = draft?.masks.first?.id
@@ -393,6 +417,7 @@ final class EditorModel: ObservableObject {
     }
 
     func duplicateSelectedMaskAsInverse() {
+        finishCanvasGesture()
         guard let copy = selectedMask?.invertedCopy() else { return }
         change { recipe in
             guard let index = recipe.masks.firstIndex(where: { $0.id == selectedMaskID }) else { return }
@@ -401,48 +426,97 @@ final class EditorModel: ObservableObject {
         selectMask(copy.id)
     }
 
-    func detectSubject() {
+    var easySubject: EditMask? {
+        kind == .photo ? draft?.masks.first { $0.kind == .subject && $0.subjectEnhancement != nil } : nil
+    }
+
+    func setEnhanceSubject(_ value: Double) {
+        guard value.isFinite, let id = easySubject?.id else { return }
+        change(adoptingAnalysis: false) { recipe in
+            guard let index = recipe.masks.firstIndex(where: { $0.id == id }) else { return }
+            recipe.masks[index].subjectEnhancement = min(100, max(-100, value))
+        }
+    }
+
+    func detectSubject(easy: Bool = false) {
         guard kind == .photo, let path = draft?.sourcePath, let id = selectedID else { return }
+        if easy, let existing = easySubject { selectMask(existing.id); return }
+        guard !detectingSubject else { return }
+        finishGesture()
+        subjectGeneration += 1
+        let generation = subjectGeneration, workspace = workspaceRevision
+        let segment = segmentSubject
         detectingSubject = true
-        let work = Task.detached(priority: .userInitiated) { try VisionMask.foregroundPNG(url: URL(fileURLWithPath: path)) }
+        let work = Task.detached(priority: .userInitiated) { try await segment(URL(fileURLWithPath: path)) }
         subjectTask = work
         Task {
+            defer {
+                if subjectGeneration == generation { subjectTask = nil; detectingSubject = false }
+            }
             do {
                 let matte = try await work.value
-                guard subjectTask != nil, selectedID == id else { return }
-                var mask = EditMask(name: "Subject", kind: .subject)
+                // Install after the current drag so async mask creation never splits
+                // a slider/brush transaction or merges itself into that undo step.
+                while gestureStart != nil && !work.isCancelled && subjectGeneration == generation
+                    && workspaceRevision == workspace && selectedID == id && draft?.sourcePath == path {
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+                guard !work.isCancelled, subjectGeneration == generation, workspaceRevision == workspace,
+                      selectedID == id, draft?.sourcePath == path else { return }
+                var mask = EditMask(name: easy ? "Subject (Easy Beta)" : "Subject", kind: .subject)
                 mask.mattePNG = matte
-                change { $0.masks.append(mask) }
+                if easy { mask.subjectEnhancement = 0 }
+                change(adoptingAnalysis: !easy) { $0.masks.append(mask) }
                 selectMask(mask.id)
             } catch {
-                if subjectTask != nil { self.error = error.localizedDescription }
+                if !work.isCancelled, subjectGeneration == generation, workspaceRevision == workspace,
+                   selectedID == id { self.error = error.localizedDescription }
             }
-            subjectTask = nil
-            detectingSubject = false
         }
     }
 
     func cancelSubject() {
+        subjectGeneration += 1
         subjectTask?.cancel()
         subjectTask = nil
         detectingSubject = false
     }
 
-    func beginStroke(at point: NormalizedPoint) {
-        guard kind == .photo, let mask = selectedMask, mask.kind == .brush || mask.kind == .subject else { return }
+    @discardableResult func beginStroke(at point: NormalizedPoint) -> Bool {
+        endStroke()
+        guard kind == .photo, let recipe = draft, let mask = selectedMask,
+              mask.kind == .brush || mask.kind == .subject else { return false }
         beginGesture()
+        activeStroke = (workspaceRevision, recipe.id, recipe.sourcePath, mask.id, mask.strokes.count, recipe.geometry, recipe.outputFrame)
         updateMask { $0.strokes.append(BrushStroke(operation: brushOperation, points: [point], size: brushSize, feather: brushFeather)) }
+        return true
     }
 
-    func extendStroke(to point: NormalizedPoint) {
+    @discardableResult func extendStroke(to point: NormalizedPoint, disconnected: Bool = false, final: Bool = false) -> Bool {
+        guard let active = activeStroke, active.workspace == workspaceRevision, let recipe = draft,
+              active.source == recipe.id, active.path == recipe.sourcePath, active.mask == selectedMaskID,
+              active.geometry == recipe.geometry, active.frame == recipe.outputFrame,
+              let mask = selectedMask, mask.strokes.indices.contains(active.index) else { return false }
+        let stroke = mask.strokes[active.index]
+        if !disconnected, !final, let previous = stroke.points.last,
+           hypot((previous.x - point.x) * sourceSize.width, (previous.y - point.y) * sourceSize.height) < 0.25 { return false }
         updateMask { mask in
-            guard let last = mask.strokes.indices.last else { return }
-            if let previous = mask.strokes[last].points.last, hypot(previous.x - point.x, previous.y - point.y) < 0.003 { return }
-            mask.strokes[last].points.append(point)
+            if disconnected {
+                mask.strokes.append(BrushStroke(operation: stroke.operation, points: [point], size: stroke.size, feather: stroke.feather))
+            } else if mask.strokes[active.index].points.last != point {
+                mask.strokes[active.index].points.append(point)
+            }
         }
+        if disconnected { activeStroke?.index = (selectedMask?.strokes.count ?? 1) - 1 }
+        return true
     }
 
-    func endStroke() { endGesture() }
+    func finishCanvasGesture() { if gestureStart != nil { endGesture() } }
+
+    func endStroke() {
+        guard activeStroke != nil else { return }
+        endGesture()
+    }
 
     private func commit() {
         guard let draft, let index = items.firstIndex(where: { $0.current.id == draft.id }) else { return }
@@ -642,7 +716,7 @@ final class EditorModel: ObservableObject {
            request.generation == photoPreviewGeneration,
            (request.interactive ? gestureStart != nil && request.gesture == previewGesture : request.revision == renderingRevision) {
             switch result {
-            case .success(let cg): image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            case .success(let cg): deliveredPhotoRevision = request.revision; image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
             case .failure(let failure):
                 if !(failure is CancellationError), request.revision == renderingRevision { error = failure.localizedDescription }
             }

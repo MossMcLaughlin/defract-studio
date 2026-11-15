@@ -141,8 +141,8 @@ public extension CoreRenderer {
         var maximumColor = global.color
         var maximumLuminance = global.luminance
         var localDemands: [(EditMask, Double, Double)] = []
-        for mask in masks where mask.enabled && !mask.adjustment.isNeutral {
-            let local = NoiseProtection.demand(adjustment: mask.adjustment, detail: detail,
+        for mask in masks where mask.enabled && !mask.effectiveAdjustment.isNeutral {
+            let local = NoiseProtection.demand(adjustment: mask.effectiveAdjustment, detail: detail,
                                                 analysis: analysis, includeManual: false,
                                                 includeVisibilityStress: includeVisibilityStress)
             // A masked demand cannot exceed its unmasked value. Only the global

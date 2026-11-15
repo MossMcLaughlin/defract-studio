@@ -4,6 +4,100 @@ import AppKit
 import EditorCore
 
 final class CoreTests: XCTestCase {
+    func testSparseBrushPathCoversSegmentsAndCorners() {
+        var mask = EditMask(name: "Sparse drag", kind: .brush)
+        mask.strokes = [BrushStroke(operation: .add, points: [NormalizedPoint(0.1, 0.2),
+            NormalizedPoint(0.8, 0.2), NormalizedPoint(0.8, 0.8)], size: 0.06, feather: 0.35)]
+        let pixels = floatPixels(MaskRenderer.alphaImage(for: mask, extent: CGRect(x: 0, y: 0, width: 256, height: 256)))
+        for point in [NormalizedPoint(0.1, 0.2), NormalizedPoint(0.4, 0.2),
+                      NormalizedPoint(0.8, 0.2), NormalizedPoint(0.8, 0.5), NormalizedPoint(0.8, 0.8)] {
+            let i = ((255 - Int(point.y * 256)) * 256 + Int(point.x * 256)) * 4
+            XCTAssertGreaterThan(pixels[i], 0.95, "A sparse drag must include its connecting segments")
+        }
+        XCTAssertLessThan(pixels[(128 * 256 + 128) * 4], 0.01)
+    }
+
+    func testContinuousBrushEraseFeatherAndLegacyDecoding() throws {
+        var mask = EditMask(name: "Path", kind: .brush)
+        let stroke = BrushStroke(operation: .add, points: [NormalizedPoint(0.1,0.5),NormalizedPoint(0.9,0.5)], size: 0.2, feather: 0.5)
+        let encoder = JSONEncoder()
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(stroke)) as? [String:Any])
+        json.removeValue(forKey: "continuous")
+        let old = try JSONDecoder().decode(BrushStroke.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(old.continuous)
+        mask.strokes = [old]
+        let extent = CGRect(x:0,y:0,width:100,height:100)
+        XCTAssertEqual(floatPixels(MaskRenderer.alphaImage(for:mask,extent:extent))[(50*100+50)*4],0)
+        mask.strokes = [stroke]
+        let pixels = floatPixels(MaskRenderer.alphaImage(for:mask,extent:extent))
+        XCTAssertGreaterThan(pixels[(50*100+50)*4],0.99)
+        XCTAssertGreaterThan(pixels[(57*100+50)*4],0.05)
+        XCTAssertLessThan(pixels[(57*100+50)*4],0.9)
+        mask.strokes.append(BrushStroke(operation:.erase,points:[NormalizedPoint(0.5,0.3),NormalizedPoint(0.5,0.7)],size:0.06,feather:0.2))
+        let erased = floatPixels(MaskRenderer.alphaImage(for:mask,extent:extent))
+        XCTAssertEqual(erased[(50*100+50)*4],0)
+        XCTAssertGreaterThan(erased[(50*100+30)*4],0.99)
+        let inverse = mask.invertedCopy()
+        let inv = floatPixels(MaskRenderer.alphaImage(for:inverse,extent:extent))
+        for i in stride(from:0,to:inv.count,by:4) { XCTAssertEqual(inv[i]+erased[i],1,accuracy:0.001) }
+        XCTAssertEqual(try JSONDecoder().decode(EditMask.self,from:encoder.encode(mask)),mask)
+    }
+
+    func testCanvasProjectionClipsExitAndRoundTripsZoomCropRotation() {
+        var geometry = Geometry(); geometry.aspect = .fourFive; geometry.rotateQuarterTurns = 1; geometry.straightenDegrees = 7
+        let frame = OutputFrame(width:1080,height:1920,mode:.fit)
+        for zoom in [1.0,2.5,4.0] {
+            let p = CanvasProjection(sourceSize:CGSize(width:4000,height:3000),geometry:geometry,frame:frame,
+                                     viewSize:CGSize(width:800,height:600),zoom:zoom,pan:CGSize(width:30,height:-20))
+            for point in [NormalizedPoint(0.5,0.5),NormalizedPoint(0.4,0.6)] {
+                let restored=p.sourcePoint(p.viewPoint(point))
+                XCTAssertEqual(restored.x,point.x,accuracy:1e-8); XCTAssertEqual(restored.y,point.y,accuracy:1e-8)
+            }
+            let center=CGPoint(x:p.paintRect.midX,y:p.paintRect.midY)
+            let end=CGPoint(x:1500,y:center.y)
+            let clipped=p.clippedSegment(from:center,to:end)
+            XCTAssertNotNil(clipped)
+            if let (_,b)=clipped { XCTAssertLessThanOrEqual(p.viewPoint(b).x,p.paintRect.maxX+0.001) }
+            XCTAssertNil(p.clippedSegment(from:CGPoint(x:-100,y:-100),to:CGPoint(x:-50,y:-50)))
+        }
+    }
+
+    func testEasySubjectBaseIsNeutralContinuousLocalAndAdditive() throws {
+        var mask=EditMask(name:"Easy",kind:.subject); mask.subjectEnhancement=0
+        let source=CIImage(color:CIColor(red:0.35,green:0.4,blue:0.5,alpha:1)).cropped(to:CGRect(x:0,y:0,width:64,height:32))
+        let context=CIContext()
+        let matte=CIImage(color:.white).cropped(to:CGRect(x:0,y:0,width:32,height:32))
+            .composited(over:CIImage(color:.black).cropped(to:source.extent))
+        mask.mattePNG=try context.pngRepresentation(of:matte,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
+        var recipe=EditRecipe(sourcePath:"/test.jpg",kind:.photo)
+        let neutral=floatPixels(RenderPlan(recipe:recipe).grade(source))
+        recipe.masks=[mask]
+        XCTAssertEqual(floatPixels(RenderPlan(recipe:recipe).grade(source)),neutral)
+        var center:[Double:Float]=[:]
+        for amount in [-100.0,-50,-25,-0.001,0,0.001,25,50,100] {
+            mask.subjectEnhancement=amount; recipe.masks=[mask]
+            let out=floatPixels(RenderPlan(recipe:recipe).grade(source))
+            XCTAssertTrue(out.allSatisfy(\.isFinite))
+            center[amount]=out[(16*64+16)*4]
+            for y in 0..<32 { for x in 40..<64 { for c in 0..<4 {
+                XCTAssertEqual(out[(y*64+x)*4+c],neutral[(y*64+x)*4+c],accuracy:0.0002)
+            } } }
+        }
+        XCTAssertLessThan(center[-50]!,center[0]!); XCTAssertGreaterThan(center[50]!,center[0]!)
+        XCTAssertEqual(center[-0.001]!,center[0]!,accuracy:0.0001); XCTAssertEqual(center[0.001]!,center[0]!,accuracy:0.0001)
+        mask.subjectEnhancement=50; mask.setEffective(.exposure,to:0.7)
+        let delta=mask.adjustment[.exposure]
+        mask.subjectEnhancement = -50
+        XCTAssertEqual(mask.effectiveAdjustment[.exposure],mask.subjectBase[.exposure]+delta,accuracy:1e-8)
+        XCTAssertNil(mask.invertedCopy().subjectEnhancement)
+        XCTAssertTrue(mask.invertedCopy().effectiveAdjustment.isNeutral)
+        XCTAssertEqual(try JSONDecoder().decode(EditMask.self,from:JSONEncoder().encode(mask)),mask)
+        let black=CIImage(color:.black).cropped(to:source.extent)
+        mask.mattePNG=try context.pngRepresentation(of:black,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
+        let empty=floatPixels(MaskRenderer.alphaImage(for:mask,extent:source.extent))
+        XCTAssertTrue(stride(from:0,to:empty.count,by:4).allSatisfy { empty[$0] == 0 },"Matte reuse must follow content, never a stale mask ID")
+    }
+
     func testClarityProtectsNoisyShadowsWithoutFlatteningStrongEdges() {
         let width = 256, height = 128
         var pixels = [Float](repeating: 0, count: width * height * 4)

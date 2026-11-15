@@ -2,6 +2,12 @@
 
 **Grounding:** Metadata below was inspected in the preparation environment using Pillow/ffprobe. Filename and codec interpretations are test annotations, not assertions about quality. **Three** GoPro video fixtures have now been inspected with `ffprobe` (2026-11-02). `GX011247.MP4` is verified **HEVC Main 10, 10-bit SDR Rec.709**, not HDR. The other two are HEVC Main 8-bit Rec.709. The second uploaded filename `GX011247(1).MP4` has an identical SHA-256 checksum; include only `GX011247.MP4` in fixtures.
 
+## Current mask/subject/export coverage
+
+Nine focused regressions extend the 96-test ENGINE 06 baseline: sparse continuous paths/corners, legacy dab decoding and erase/feather/inverse alpha, zoom/crop/rotation/clipping, immediate native pointer-feedback data and outside release/re-entry/pan/resize, source/mask stroke ownership, one-drag Undo/Save boundaries, signed neutral/additive subject math and matte-content replacement, stale detection/project persistence, and graceful no-subject failure. Native pointer tests drive the adapter directly; they do not certify WindowServer cursor/display timing or live Space routing.
+
+Task evidence is under `/tmp/defract-mask-subject-export/`: full-source ordinary PNG, strong native JPEG/PNG with add/erase/inverse/Clarity, Instagram H.264 and native Main10 with radial/inverse masks; fresh matched-PTS reference crops; one Vision pass per representative photo and signed subject/native-edge comparisons. Hazy `P8180561` produces the actionable manual-Brush failure; deep `P8110319`, shallow divers, flash `P8170533`, colorful `P7260075` and above-water `P9010603` produce selectable mattes. Artistic selection accuracy remains beta/owner-reviewed. Original hashes, methods, actual performance and live-GUI limitations are recorded in the existing verification report and local reproduction notes.
+
 ## 1. Source fixture manifest
 
 `test_media/` contains the local fixtures listed below. Keep them on disk for development and out of future Git commits because they are large. Never modify test originals; store generated outputs in `test_outputs/` or a temporary directory (both excluded from Git).

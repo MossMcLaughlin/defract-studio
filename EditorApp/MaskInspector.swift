@@ -57,6 +57,14 @@ struct MaskInspector: View {
                         model.overlayVisible = value
                         model.refresh()
                     }))
+                    if model.kind == .photo {
+                        Picker("Canvas tool", selection: $model.maskTool) {
+                            Text(mask.kind == .brush || mask.kind == .subject ? "Brush" : "Handles").tag(EditorModel.MaskTool.edit)
+                            Text("Hand").tag(EditorModel.MaskTool.hand)
+                        }.pickerStyle(.segmented)
+                        Text("Hold Space to pan. Scroll to zoom.")
+                            .font(EditorTheme.helper).foregroundStyle(EditorTheme.secondaryText)
+                    }
                     if mask.kind == .brush || mask.kind == .subject { brushControls }
                     if mask.kind == .radial { radialControls }
                     if mask.kind == .linear { linearControls }
@@ -154,9 +162,9 @@ struct MaskInspector: View {
 
     private func localSlider(_ parameter: Parameter, mixer: Bool = false) -> some View {
         InspectorSliderRow(title: mixer ? String(parameter.title.split(separator: " ").last ?? "") : parameter.title,
-                           value: parameter == .exposure ? String(format: "%+.2f", model.selectedMask?.adjustment[parameter] ?? 0) : String(format: "%+.0f", model.selectedMask?.adjustment[parameter] ?? 0),
-                           selection: Binding(get: { model.selectedMask?.adjustment[parameter] ?? 0 }, set: { value in
-                model.updateMask { $0.adjustment[parameter] = value }
+                           value: parameter == .exposure ? String(format: "%+.2f", model.selectedMask?.effectiveAdjustment[parameter] ?? 0) : String(format: "%+.0f", model.selectedMask?.effectiveAdjustment[parameter] ?? 0),
+                           selection: Binding(get: { model.selectedMask?.effectiveAdjustment[parameter] ?? 0 }, set: { value in
+                model.updateMask { $0.setEffective(parameter, to: value) }
             }), range: parameter.limits, onEditingChanged: { editing in editing ? model.beginGesture() : model.endGesture() },
                            accessibilityLabel: "Local \(parameter.title)",
                            hueBand: mixer && parameter.rawValue.hasSuffix("Hue") ? selectedBand : nil)

@@ -124,3 +124,33 @@ extern "C" float4 colorGradeV3(coreimage::sampler source, coreimage::sampler cur
         }
         return float4(sdrGamut(rgb) * alpha, alpha);
     }
+
+
+// Source-coordinate polyline with CIRadialGradient's linear feather.
+static float segmentDistance(float2 point, float2 a, float2 b) {
+    float2 v = b-a;
+    float t = clamp(dot(point-a,v)/max(dot(v,v),0.000001f),0.0f,1.0f);
+    return length(point-a-t*v);
+}
+extern "C" float4 continuousBrush(float4 p0, float4 p1, float4 p2, float4 p3,
+                                 float4 p4, float4 p5, float4 p6, float4 p7,
+                                 float4 brush, coreimage::destination dest) {
+    float2 point = dest.coord();
+    float distance = segmentDistance(point,p0.xy,p0.zw);
+    distance = min(distance,segmentDistance(point,p0.zw,p1.xy));
+    distance = min(distance,segmentDistance(point,p1.xy,p1.zw));
+    distance = min(distance,segmentDistance(point,p1.zw,p2.xy));
+    distance = min(distance,segmentDistance(point,p2.xy,p2.zw));
+    distance = min(distance,segmentDistance(point,p2.zw,p3.xy));
+    distance = min(distance,segmentDistance(point,p3.xy,p3.zw));
+    distance = min(distance,segmentDistance(point,p3.zw,p4.xy));
+    distance = min(distance,segmentDistance(point,p4.xy,p4.zw));
+    distance = min(distance,segmentDistance(point,p4.zw,p5.xy));
+    distance = min(distance,segmentDistance(point,p5.xy,p5.zw));
+    distance = min(distance,segmentDistance(point,p5.zw,p6.xy));
+    distance = min(distance,segmentDistance(point,p6.xy,p6.zw));
+    distance = min(distance,segmentDistance(point,p6.zw,p7.xy));
+    distance = min(distance,segmentDistance(point,p7.xy,p7.zw));
+    float alpha = clamp((brush.x-distance)/max(0.001f,brush.x*brush.y),0.0f,1.0f);
+    return float4(alpha,alpha,alpha,1.0f);
+}

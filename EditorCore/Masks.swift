@@ -15,12 +15,15 @@ public struct BrushStroke: Codable, Equatable, Sendable {
     public var points: [NormalizedPoint]
     public var size: Double
     public var feather: Double
+    /// Absent in older projects: preserve their original separate-dab appearance.
+    public var continuous: Bool?
 
-    public init(operation: BrushOperation, points: [NormalizedPoint], size: Double, feather: Double) {
+    public init(operation: BrushOperation, points: [NormalizedPoint], size: Double, feather: Double, continuous: Bool = true) {
         self.operation = operation
         self.points = points
         self.size = size
         self.feather = feather
+        self.continuous = continuous
     }
 }
 
@@ -39,7 +42,31 @@ public struct EditMask: Codable, Equatable, Sendable {
     public var feather = 0.3
     public var strokes: [BrushStroke] = []
     public var mattePNG: Data?
+    /// Nil is an ordinary/legacy mask. A value owns the photo Easy subject base;
+    /// adjustment remains the persistent manual delta, including at zero.
+    public var subjectEnhancement: Double?
     public var adjustment = AdjustmentVector()
+
+    public var subjectBase: AdjustmentVector {
+        guard kind == .subject, let amount = subjectEnhancement, amount.isFinite else { return AdjustmentVector() }
+        let u = min(1, abs(amount)/100)
+        let strength = u * (1.5 - 0.5*u)
+        var base = AdjustmentVector()
+        if amount < 0 {
+            base[.exposure] = -0.65*strength; base[.contrast] = 14*strength
+            base[.shadows] = 7*strength; base[.blacks] = -4*strength; base[.highlights] = -8*strength
+        } else {
+            base[.exposure] = 0.6*strength; base[.shadows] = 16*strength
+            base[.contrast] = 6*strength; base[.highlights] = -18*strength; base[.whites] = -4*strength
+        }
+        return base
+    }
+    public var effectiveAdjustment: AdjustmentVector {
+        subjectEnhancement == nil ? adjustment : subjectBase.adding(adjustment, clamp: true)
+    }
+    public mutating func setEffective(_ parameter: Parameter, to value: Double) {
+        adjustment[parameter] = value - subjectBase[parameter]
+    }
 
     public init(name: String, kind: MaskKind) { self.name = name; self.kind = kind }
 
@@ -48,6 +75,7 @@ public struct EditMask: Codable, Equatable, Sendable {
         copy.id = UUID()
         copy.name += " — Inverse"
         copy.inverted.toggle()
+        copy.subjectEnhancement = nil
         copy.adjustment = AdjustmentVector()
         return copy
     }
@@ -92,7 +120,51 @@ public enum MaskMath {
     }
 }
 
+private final class BrushKernelAnchor {}
+
 public enum MaskRenderer {
+    // Reconstructing ImageIO's PNG decoder per render costs ~150 ms for a 12 MP
+    // matte. Reuse the immutable source graph, bounded by count and estimated size.
+    private static let matteCache: NSCache<NSData, CIImage> = {
+        let cache = NSCache<NSData, CIImage>()
+        cache.countLimit = 4
+        cache.totalCostLimit = 96 * 1024 * 1024
+        return cache
+    }()
+    private static func matteImage(_ data: Data) -> CIImage? {
+        let key = data as NSData
+        if let image = matteCache.object(forKey: key) { return image }
+        guard let image = CIImage(data: data) else { return nil }
+        matteCache.setObject(image, forKey: key, cost: data.count + Int(image.extent.width * image.extent.height * 4))
+        return image
+    }
+    private static let pathKernel: CIKernel = {
+        let url = Bundle(for: BrushKernelAnchor.self).url(forResource: "default", withExtension: "metallib")!
+        return try! CIKernel(functionName: "continuousBrush", fromMetalLibraryData: Data(contentsOf: url))
+    }()
+
+    private static func pathImage(_ stroke: BrushStroke, extent: CGRect, radius: Double) -> CIImage {
+        var result = solid(0, extent: extent)
+        // Fixed-size kernels avoid recompiling a growing per-dab expression during a drag.
+        for start in stride(from: 0, to: stroke.points.count, by: 15) {
+            let points = Array(stroke.points[start..<min(start + 16, stroke.points.count)])
+            var packed: [CIVector] = []
+            for index in stride(from: 0, to: 16, by: 2) {
+                let a = points[min(index, points.count - 1)]
+                let b = points[min(index + 1, points.count - 1)]
+                packed.append(CIVector(x: extent.minX + a.x * extent.width, y: extent.minY + a.y * extent.height,
+                                       z: extent.minX + b.x * extent.width, w: extent.minY + b.y * extent.height))
+            }
+            let xs = points.map { extent.minX + $0.x * extent.width }
+            let ys = points.map { extent.minY + $0.y * extent.height }
+            let bounds = CGRect(x: xs.min()! - radius - 1, y: ys.min()! - radius - 1,
+                                width: xs.max()! - xs.min()! + 2 * radius + 2, height: ys.max()! - ys.min()! + 2 * radius + 2).intersection(extent)
+            let args: [Any] = packed + [CIVector(x: radius, y: stroke.feather, z: Double(points.count), w: 0)]
+            let chunk = pathKernel.apply(extent: bounds, roiCallback: { _, rect in rect }, arguments: args)!
+            result = chunk.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: result]).cropped(to: extent)
+        }
+        return result
+    }
     private static func solid(_ value: CGFloat, extent: CGRect) -> CIImage {
         CIImage(color: CIColor(red: value, green: value, blue: value, alpha: 1)).cropped(to: extent)
     }
@@ -128,7 +200,7 @@ public enum MaskRenderer {
                 .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
             alpha = circle.transformed(by: transform).cropped(to: extent)
         case .subject:
-            if let data = mask.mattePNG, let matte = CIImage(data: data), matte.extent.width > 0, matte.extent.height > 0 {
+            if let data = mask.mattePNG, let matte = matteImage(data), matte.extent.width > 0, matte.extent.height > 0 {
                 alpha = matte.transformed(by: CGAffineTransform(scaleX: extent.width / matte.extent.width, y: extent.height / matte.extent.height))
                     .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY)).cropped(to: extent)
             } else { alpha = solid(0, extent: extent) }
@@ -137,6 +209,13 @@ public enum MaskRenderer {
         }
         for stroke in mask.strokes {
             let radius = max(1, stroke.size * min(extent.width, extent.height) / 2)
+            if stroke.continuous == true, !stroke.points.isEmpty {
+                let brush = pathImage(stroke, extent: extent, radius: radius)
+                alpha = stroke.operation == .add
+                    ? brush.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: alpha])
+                    : brush.applyingFilter("CIColorInvert").applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey: alpha])
+                continue
+            }
             for point in stroke.points {
                 let center = CIVector(x: extent.minX + point.x * extent.width, y: extent.minY + point.y * extent.height)
                 let brush = CIImage.empty().applyingFilter("CIRadialGradient", parameters: [
@@ -158,8 +237,8 @@ public enum MaskRenderer {
 public extension CoreRenderer {
     static func render(_ source: CIImage, color: ColorState, masks: [EditMask]) -> CIImage {
         var current = render(source, adjustment: color.effective)
-        for mask in masks where mask.enabled && !mask.adjustment.isNeutral {
-            let local = render(current, adjustment: mask.adjustment)
+        for mask in masks where mask.enabled && !mask.effectiveAdjustment.isNeutral {
+            let local = render(current, adjustment: mask.effectiveAdjustment)
             let alpha = MaskRenderer.alphaImage(for: mask, extent: source.extent)
             current = local.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: current,

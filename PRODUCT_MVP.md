@@ -20,7 +20,7 @@ Create a simple editor with selected Lightroom-like color controls for real-worl
 
 **Easy underwater adjustments:** Water Color, Color Recovery, Light, Visibility. Fixed, conservative mappings to the same Advanced parameters, as specified in `COLOR_ENGINE.md`. An ordinary-photo Easy mode is optional; Advanced remains available for all images and video.
 
-**Photo masks:** Automatic foreground instance detection if Vision returns reasonable subjects, plus independent manual brush Add/Erase, brush size/feather, selection invert, radial and linear gradient masks; mask-local adjustment inspector uses the same Advanced parameter definitions. Multiple independent masks permitted. If ML fails, manual mask still usable. Persist each mask and brush corrections.
+**Photo masks:** Easy offers photo-only Select Subject (Beta) with a neutral-at-zero signed Depth/Lift enhancement, using one ordinary persistent subject mask and additive manual local deltas. Automatic foreground instance detection if Vision returns reasonable subjects, plus independent manual brush Add/Erase, brush size/feather, selection invert, radial and linear gradient masks; mask-local adjustment inspector uses the same Advanced parameter definitions. Multiple independent masks permitted. If ML fails, manual mask still usable. Persist each mask and brush corrections.
 
 An existing mask can also be duplicated as an independent inverse with neutral local adjustments. The copy retains source-aligned selection/refinement data and can be edited separately.
 

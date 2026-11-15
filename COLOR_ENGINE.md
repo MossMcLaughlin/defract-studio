@@ -24,6 +24,19 @@ There is **one actual set of color adjustments**. Easy slider coordinates contri
 
 All Easy parameters start at neutral. Each Easy component derives from its absolute slider position, **not accumulated incremental floating-point changes**. Contribution vectors add together so overlapping edits remain predictable. Current edits use the mapping below. Evaluated contributions persist across gestures and reopen, with the pre-release compatibility policy described above.
 
+## Photo Easy subject enhancement (Beta)
+
+An ordinary `.subject` mask may have optional `subjectEnhancement` (nil for existing/ordinary masks). Its deterministic local base adds to `mask.adjustment`, which remains the persistent manual delta. Rendering, local noise demand and local sliders use `effectiveAdjustment`; manual slider writes subtract the base. No global Easy coefficient, renderer version, tone/HSL formula, processing stage or project format changes. Inverse copies clear the owned role and local grade. Reset to zero retains selection/refinements/manual deltas; initial creation at zero skips local processing exactly and does not adopt late analysis evidence.
+
+For signed amount `a`, `u = min(1, abs(a)/100)` and `s = u(1.5 − 0.5u)`. Multiply these endpoints by `s`:
+
+| Direction | Exposure | Contrast | Shadows | Blacks | Highlights | Whites |
+|---|---:|---:|---:|---:|---:|---:|
+| Depth (negative) | −0.65 stops | +14 | +7 | −4 | −8 | 0 |
+| Lift (positive) | +0.60 stops | +6 | +16 | 0 | −18 | −4 |
+
+Both sides approach zero continuously. These are beta creative choices, not camera calibration. Existing pointwise tone controls provide separation without an added Clarity pass, saturation/red reconstruction or segmentation during slider movement. Vision's soft matte and existing add/erase refinement define the boundary. Real-media review covers 0/±25/±50/±100; hazy coral-wall detection can fail and requires manual Brush. Native crop/owner review remains necessary for imperfect edges and source noise.
+
 ## Current source-aware Easy calibration
 
 TASK 07 strengthens the single current pre-release mapping into existing parameters. Mapping marker 3 and renderer 6 remain unchanged; no historical calibration branch or migration is added. Stored evaluated contributions remain until edited; recreate experimental projects when comparing the entire new look. Original media is never rewritten. Coefficients are provisional creative choices, not camera calibration.

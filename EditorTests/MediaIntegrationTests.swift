@@ -8,6 +8,165 @@ import Combine
 import EditorCore
 
 final class MediaIntegrationTests: XCTestCase {
+    @MainActor func testLateBrushEventsCannotChangeAnotherSource() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var a = try await previewRecipe("photos/P8110319.JPG")
+        var b = try await previewRecipe("photos/P8170533.JPG")
+        var brush = EditMask(name: "Brush", kind: .brush)
+        brush.strokes = [BrushStroke(operation: .add, points: [EditorCore.NormalizedPoint(0.2, 0.2)], size: 0.05, feather: 0.3)]
+        a.masks = [brush]; brush.id = UUID(); b.masks = [brush]
+        let model = EditorModel(store: ProjectStore(directory: folder))
+        model.items = [a, b].map(EditHistory.init); model.select(a.id)
+        model.beginStroke(at: EditorCore.NormalizedPoint(0.3, 0.3))
+        model.select(b.id)
+        let untouched = model.draft?.masks
+        model.extendStroke(to: EditorCore.NormalizedPoint(0.7, 0.7)); model.endStroke()
+        XCTAssertEqual(model.draft?.masks, untouched, "A late drag event must not append to the newly selected mask")
+    }
+
+    @MainActor func testBrushLifecycleKeepsEndpointsAndOneUndo() async throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let recipe=try await previewRecipe("photos/P8110319.JPG")
+        let model=EditorModel(store:ProjectStore(directory:folder))
+        model.items=[EditHistory(recipe)]; model.select(recipe.id); model.sourceSize=CGSize(width:1536,height:2048)
+        model.addMask(.brush)
+        let before=try XCTUnwrap(model.draft)
+        XCTAssertTrue(model.beginStroke(at:EditorCore.NormalizedPoint(0.1,0.1)))
+        for i in 1...120 { model.extendStroke(to:EditorCore.NormalizedPoint(0.1+Double(i)/150,0.1+Double(i%20)/50)) }
+        model.extendStroke(to:EditorCore.NormalizedPoint(0.90001,0.10001),final:true)
+        model.extendStroke(to:EditorCore.NormalizedPoint(0.2,0.8),disconnected:true)
+        model.extendStroke(to:EditorCore.NormalizedPoint(0.3,0.9),final:true)
+        model.endStroke()
+        let painted=try XCTUnwrap(model.draft)
+        XCTAssertEqual(painted.masks[0].strokes.count,2)
+        XCTAssertEqual(painted.masks[0].strokes[0].points.last,EditorCore.NormalizedPoint(0.90001,0.10001))
+        model.undo(); XCTAssertEqual(model.draft?.masks,before.masks)
+        model.redo(); XCTAssertEqual(model.draft?.masks,painted.masks)
+        let project=folder.appendingPathComponent("Brush.defractproject")
+        model.beginStroke(at:EditorCore.NormalizedPoint(0.4,0.4))
+        try model.saveProject(to:project)
+        let saved=model.draft?.masks
+        XCTAssertFalse(model.extendStroke(to:EditorCore.NormalizedPoint(0.7,0.7)))
+        XCTAssertEqual(model.draft?.masks,saved)
+        model.beginStroke(at:EditorCore.NormalizedPoint(0.8,0.8)); model.maskTool = .hand
+        XCTAssertFalse(model.extendStroke(to:EditorCore.NormalizedPoint(0.9,0.9)))
+        model.addMask(.radial)
+        let radial=try XCTUnwrap(model.selectedMaskID)
+        let oldCenter=try XCTUnwrap(model.selectedMask?.center)
+        model.beginGesture(); model.updateMask { $0.center=EditorCore.NormalizedPoint(0.3,0.4) }
+        model.selectMask(radial)
+        model.undo(); XCTAssertEqual(model.selectedMask?.center,oldCenter,"Selecting a mask must finish a handle gesture as well as a brush")
+    }
+
+    @MainActor func testCanvasPointerFeedbackClippingAndHandIsolation() async throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let recipe=try await previewRecipe("photos/P8170533.JPG")
+        let model=EditorModel(store:ProjectStore(directory:folder))
+        model.items=[EditHistory(recipe)]; model.select(recipe.id); model.addMask(.brush)
+        model.sourceSize=CGSize(width:4000,height:3000)
+        let p=CanvasProjection(sourceSize:model.sourceSize,geometry:recipe.geometry,frame:nil,
+                               viewSize:CGSize(width:800,height:600),zoom:2,pan:.zero)
+        let input=PhotoCanvasInput.PointerView(frame:CGRect(x:0,y:0,width:800,height:600))
+        var pan=CGSize.zero
+        input.configure(model:model,projection:p,masks:true,onPan:{pan=$0},onScroll:{_,_ in})
+        input.beginPointer(at:CGPoint(x:100,y:100),pan:false)
+        XCTAssertTrue(input.hasImmediateFeedback,"Pointer down must not wait for materialization")
+        input.continuePointer(to:CGPoint(x:900,y:300),ending:false)
+        input.continuePointer(to:CGPoint(x:300,y:500),ending:false)
+        input.continuePointer(to:CGPoint(x:200,y:200),ending:true)
+        let painted=try XCTUnwrap(model.selectedMask)
+        XCTAssertEqual(painted.strokes.count,2,"Re-entry must not join hidden source regions")
+        XCTAssertEqual(painted.strokes.last?.points.last,p.sourcePoint(CGPoint(x:200,y:200)))
+        model.undo(); XCTAssertTrue(model.selectedMask?.strokes.isEmpty == true)
+        model.redo(); XCTAssertEqual(model.selectedMask,painted)
+        input.beginPointer(at:CGPoint(x:200,y:200),pan:true)
+        input.continuePointer(to:CGPoint(x:350,y:300),ending:true)
+        XCTAssertEqual(pan,CGSize(width:150,height:100)); XCTAssertEqual(model.selectedMask,painted)
+        XCTAssertTrue(input.spaceKey(down:true,at:CGPoint(x:200,y:200),textEditing:false,command:false))
+        XCTAssertTrue(model.temporaryHand)
+        input.beginPointer(at:CGPoint(x:200,y:200),pan:true)
+        input.continuePointer(to:CGPoint(x:250,y:250),ending:true)
+        XCTAssertTrue(input.spaceKey(down:false,at:CGPoint(x:900,y:900),textEditing:true,command:true))
+        XCTAssertFalse(model.temporaryHand,"Accepted Space must release after focus/modifier changes")
+        XCTAssertEqual(model.selectedMask,painted); XCTAssertEqual(model.maskTool,.edit)
+        XCTAssertFalse(input.spaceKey(down:true,at:CGPoint(x:200,y:200),textEditing:true,command:false))
+        XCTAssertFalse(input.spaceKey(down:false,at:CGPoint(x:200,y:200),textEditing:false,command:false))
+        input.beginPointer(at:CGPoint(x:300,y:300),pan:false)
+        var resized=p; resized.viewSize=CGSize(width:700,height:500)
+        input.configure(model:model,projection:resized,masks:true,onPan:{_ in},onScroll:{_,_ in})
+        let stopped=model.selectedMask
+        input.continuePointer(to:CGPoint(x:400,y:300),ending:true)
+        XCTAssertEqual(model.selectedMask,stopped,"Resize must finish using the original coordinate mapping")
+        input.detach()
+    }
+
+    @MainActor func testEasySubjectLifecycleAndStaleSegmentation() async throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let segment=DeferredSubject()
+        let model=EditorModel(store:ProjectStore(directory:folder), segmentSubject:{ try await segment.run($0) })
+        let a=try await previewRecipe("photos/P8110319.JPG"), b=try await previewRecipe("photos/P8170533.JPG")
+        model.items=[a,b].map(EditHistory.init); model.select(a.id)
+        let analysisFlag=model.draft?.renderWithAnalysis
+        model.detectSubject(easy:true)
+        for _ in 0..<200 { if await segment.count == 1 { break }; try await Task.sleep(for:.milliseconds(5)) }
+        model.select(b.id); model.detectSubject(easy:true)
+        for _ in 0..<200 { if await segment.count == 2 { break }; try await Task.sleep(for:.milliseconds(5)) }
+        let png=try XCTUnwrap(CIContext().pngRepresentation(of:CIImage(color:.white).cropped(to:CGRect(x:0,y:0,width:16,height:16)),format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!))
+        await segment.complete(0,data:png)
+        try await Task.sleep(for:.milliseconds(30))
+        XCTAssertTrue(model.detectingSubject); XCTAssertNil(model.easySubject)
+        model.beginGesture(); model.setEasy { $0.light=12 }
+        await segment.complete(1,data:png)
+        try await Task.sleep(for:.milliseconds(50))
+        XCTAssertNil(model.easySubject,"Async selection must not split an active slider transaction")
+        model.setEasy { $0.light=25 }; model.endGesture()
+        try await workflowWait { model.easySubject != nil }
+        let global=model.draft?.color
+        model.undo(); XCTAssertNil(model.easySubject); XCTAssertEqual(model.draft?.color,global)
+        model.redo(); XCTAssertNotNil(model.easySubject)
+        let subjectID=try XCTUnwrap(model.easySubject?.id)
+        XCTAssertEqual(model.easySubject?.subjectEnhancement,0)
+        XCTAssertEqual(model.draft?.renderWithAnalysis,analysisFlag)
+        model.detectSubject(easy:true)
+        XCTAssertEqual(model.draft?.masks.count,1)
+        let calls=await segment.count; XCTAssertEqual(calls,2)
+        model.beginGesture(); model.setEnhanceSubject(25); model.setEnhanceSubject(50); model.endGesture()
+        model.selectMask(subjectID); model.updateMask { $0.setEffective(.exposure,to:0.8) }
+        let delta=model.easySubject?.adjustment
+        model.setEnhanceSubject(-50); XCTAssertEqual(model.easySubject?.adjustment,delta)
+        model.undo(); XCTAssertEqual(model.easySubject?.subjectEnhancement,50)
+        model.redo(); XCTAssertEqual(model.easySubject?.subjectEnhancement,-50)
+        let project=folder.appendingPathComponent("Subject.defractproject")
+        try model.saveProject(to:project); try model.openProject(project)
+        XCTAssertEqual(model.easySubject?.adjustment,delta); XCTAssertEqual(model.easySubject?.subjectEnhancement,-50)
+        model.setEnhanceSubject(0); XCTAssertEqual(model.easySubject?.id,subjectID)
+        model.deleteSelectedMask(); XCTAssertNil(model.easySubject)
+        model.undo(); XCTAssertNotNil(model.easySubject)
+        var video=a; video.id=UUID(); video.kind = .video
+        model.items.append(EditHistory(video)); model.select(video.id)
+        XCTAssertNil(model.easySubject); model.detectSubject(easy:true)
+        let finalCalls=await segment.count; XCTAssertEqual(finalCalls,2)
+    }
+
+    @MainActor func testSubjectFailureHasNoPhantomMask() async throws {
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let model=EditorModel(store:ProjectStore(directory:folder),segmentSubject:{ _ in
+            throw NSError(domain:"Subject",code:1,userInfo:[NSLocalizedDescriptionKey:"No suitable subject found. Use Brush to select it manually."])
+        })
+        let recipe=try await previewRecipe("photos/P8110319.JPG")
+        model.items=[EditHistory(recipe)];model.select(recipe.id);model.addMask(.radial)
+        let original=model.draft?.masks
+        model.detectSubject(easy:true)
+        try await workflowWait { !model.detectingSubject }
+        XCTAssertEqual(model.draft?.masks,original);XCTAssertNil(model.easySubject)
+        XCTAssertTrue(model.error?.contains("Use Brush") == true)
+    }
+
     @MainActor func testPhotoPreviewPublishesDuringContinuousEdits() async throws {
         let url = fixtures.appendingPathComponent("test_media/photos/P8110319.JPG")
         let original = try checksum(url)
@@ -1983,4 +2142,13 @@ extension MediaIntegrationTests {
         try await begin(recipe);defer{active -= 1}
         return try await MediaIO.videoComposition(asset:asset,recipe:recipe,selectedMaskID:overlay,previewMaxPixelSize:1920)
     }
+}
+
+private actor DeferredSubject {
+    private var continuations: [CheckedContinuation<Data,Error>] = []
+    var count: Int { continuations.count }
+    func run(_ url: URL) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuations.append($0) }
+    }
+    func complete(_ index: Int, data: Data) { continuations[index].resume(returning:data) }
 }

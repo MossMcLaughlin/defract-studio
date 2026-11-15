@@ -139,3 +139,69 @@ public extension CoreRenderer {
         return result
     }
 }
+
+
+/// The photo canvas uses display coordinates (top-left) while mask points remain
+/// normalized in the oriented, uncropped source (bottom-left).
+public struct CanvasProjection: Equatable, Sendable {
+    public var sourceSize: CGSize
+    public var geometry: Geometry
+    public var frame: OutputFrame?
+    public var viewSize: CGSize
+    public var zoom: Double
+    public var pan: CGSize
+    public init(sourceSize: CGSize, geometry: Geometry, frame: OutputFrame?, viewSize: CGSize, zoom: Double, pan: CGSize) {
+        self.sourceSize = sourceSize; self.geometry = geometry; self.frame = frame
+        self.viewSize = viewSize; self.zoom = zoom; self.pan = pan
+    }
+    public var imageRect: CGRect {
+        let size = frame.map { CGSize(width: $0.width, height: $0.height) } ?? geometry.outputSize(for: sourceSize)
+        let fit = min(viewSize.width / max(1,size.width), viewSize.height / max(1,size.height)) * zoom
+        return CGRect(x: (viewSize.width-size.width*fit)/2 + pan.width,
+                      y: (viewSize.height-size.height*fit)/2 + pan.height, width: size.width*fit, height: size.height*fit)
+    }
+    public func sourcePoint(_ point: CGPoint) -> NormalizedPoint {
+        let rect = imageRect
+        let output = NormalizedPoint((point.x-rect.minX)/max(1,rect.width), (point.y-rect.minY)/max(1,rect.height))
+        let input = frame?.inputPoint(fromOutputNormalized: output, inputSize: geometry.outputSize(for: sourceSize)) ?? output
+        return geometry.sourcePoint(fromOutputNormalized: input, sourceSize: sourceSize)
+    }
+    public func viewPoint(_ point: NormalizedPoint) -> CGPoint {
+        var output = geometry.outputPoint(fromSourceNormalized: point, sourceSize: sourceSize)
+        if let frame { output = frame.outputPoint(fromInputNormalized: output, inputSize: geometry.outputSize(for: sourceSize)) }
+        let rect = imageRect
+        return CGPoint(x: rect.minX + output.x*rect.width, y: rect.minY + output.y*rect.height)
+    }
+    public var paintRect: CGRect {
+        var rect = imageRect.intersection(CGRect(origin: .zero, size: viewSize))
+        if let frame {
+            let size = geometry.outputSize(for: sourceSize)
+            let a = frame.outputPoint(fromInputNormalized: NormalizedPoint(0,0), inputSize: size)
+            let b = frame.outputPoint(fromInputNormalized: NormalizedPoint(1,1), inputSize: size)
+            let image = imageRect
+            rect = rect.intersection(CGRect(x:image.minX+a.x*image.width, y:image.minY+a.y*image.height,
+                                           width:(b.x-a.x)*image.width, height:(b.y-a.y)*image.height))
+        }
+        return rect
+    }
+    /// Clip each accepted pointer segment, including its boundary endpoint, so leaving
+    /// and re-entering the canvas never draws a chord through hidden source pixels.
+    public func clippedSegment(from a: CGPoint, to b: CGPoint) -> (NormalizedPoint, NormalizedPoint)? {
+        guard let (c,d) = Self.clip(a,b,to:paintRect) else { return nil }
+        let u = sourcePoint(c), v = sourcePoint(d)
+        guard let (x,y) = Self.clip(CGPoint(x:u.x,y:u.y), CGPoint(x:v.x,y:v.y), to:CGRect(x:0,y:0,width:1,height:1)) else { return nil }
+        return (NormalizedPoint(x.x,x.y), NormalizedPoint(y.x,y.y))
+    }
+    private static func clip(_ a: CGPoint, _ b: CGPoint, to rect: CGRect) -> (CGPoint,CGPoint)? {
+        guard !rect.isNull, rect.width > 0, rect.height > 0 else { return nil }
+        let dx=b.x-a.x, dy=b.y-a.y
+        var low=0.0, high=1.0
+        for (p,q) in [(-dx,a.x-rect.minX),(dx,rect.maxX-a.x),(-dy,a.y-rect.minY),(dy,rect.maxY-a.y)] {
+            if abs(p)<1e-12 { if q<0 { return nil }; continue }
+            let t=q/p
+            if p<0 { low=max(low,t) } else { high=min(high,t) }
+            if low>high { return nil }
+        }
+        return (CGPoint(x:a.x+low*dx,y:a.y+low*dy),CGPoint(x:a.x+high*dx,y:a.y+high*dy))
+    }
+}

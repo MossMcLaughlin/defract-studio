@@ -3,6 +3,7 @@ import EditorCore
 
 struct GradientOverlay: View {
     @ObservedObject var model: EditorModel
+    var canvasZoom: Double = 1
     @State private var dragging = false
 
     var body: some View {
@@ -39,6 +40,9 @@ struct GradientOverlay: View {
             }
         }
         .coordinateSpace(name: "gradientOverlay")
+        .onChange(of: model.temporaryHand) { _, hand in if hand && dragging { model.finishCanvasGesture(); dragging = false } }
+        .onChange(of: model.maskTool) { _, tool in if tool == .hand && dragging { model.finishCanvasGesture(); dragging = false } }
+        .onDisappear { if dragging { model.finishCanvasGesture(); dragging = false } }
         .accessibilityLabel("Gradient handles. Drag to change mask position and direction.")
     }
 
@@ -53,7 +57,7 @@ struct GradientOverlay: View {
 
     private func handle(at position: CGPoint, role: Role, origin: CGPoint, scale: CGFloat, inputSize: CGSize, displaySize: CGSize, recipe: EditRecipe) -> some View {
         Circle().fill(Color.white).overlay(Circle().stroke(Color.blue, lineWidth: 2))
-            .frame(width: 14, height: 14)
+            .frame(width: 14 / canvasZoom, height: 14 / canvasZoom)
             .position(position)
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("gradientOverlay"))
                 .onChanged { value in

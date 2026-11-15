@@ -164,12 +164,12 @@ public extension CoreRenderer {
         current = ColorRendererV3.render(current, adjustment: creative)
         current = VisibilityRendererV5.clarity(current, amount: color.effective[.clarity], noise: analysis,
                                                 guideIsBounded: !creative.isNeutral)
-        for mask in masks where mask.enabled && !mask.adjustment.isNeutral {
-            var localCreative = mask.adjustment
+        for mask in masks where mask.enabled && !mask.effectiveAdjustment.isNeutral {
+            var localCreative = mask.effectiveAdjustment
             localCreative[.clarity] = 0
             localCreative[.dehaze] = 0
             var local = ColorRendererV3.render(current, adjustment: localCreative)
-            local = VisibilityRendererV5.clarity(local, amount: mask.adjustment[.clarity], noise: analysis,
+            local = VisibilityRendererV5.clarity(local, amount: mask.effectiveAdjustment[.clarity], noise: analysis,
                                                   guideIsBounded: !localCreative.isNeutral)
             let alpha = MaskRenderer.alphaImage(for: mask, extent: source.extent)
             current = local.applyingFilter("CIBlendWithMask", parameters: [
