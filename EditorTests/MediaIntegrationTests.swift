@@ -152,6 +152,53 @@ final class MediaIntegrationTests: XCTestCase {
         let finalCalls=await segment.count; XCTAssertEqual(finalCalls,2)
     }
 
+    @MainActor func testEasySubjectPreviewAfterSwitchingFromOriginal() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let matte = try XCTUnwrap(CIContext().pngRepresentation(
+            of: CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32)),
+            format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!))
+        let model = EditorModel(store: ProjectStore(directory: folder), segmentSubject: { _ in matte })
+        let recipes = try await [previewRecipe("photos/P8110319.JPG"),
+                                 previewRecipe("photos/P8170533.JPG"),
+                                 previewRecipe("photos/P9010603.JPG")]
+        model.items = recipes.map(EditHistory.init)
+        var deliveries: [PhotoPreviewDelivery] = []
+        let observation = model.$image.compactMap { $0 }.sink { deliveries.append(PhotoPreviewDelivery($0)) }
+        defer { observation.cancel() }
+        for (index, recipe) in recipes.enumerated() {
+            if index > 0 { model.showingOriginal = true; model.refresh() }
+            model.select(recipe.id)
+            XCTAssertFalse(model.showingOriginal, "Original comparison must not hide edits on the next photo")
+            model.detectSubject(easy: true)
+            try await workflowWait { model.easySubject != nil && !model.detectingSubject
+                && model.image != nil && model.deliveredPhotoRevision == model.previewRevision }
+            let neutral = try XCTUnwrap(deliveries.last?.fingerprint)
+            let first = deliveries.count
+            model.beginGesture()
+            for step in 1...12 {
+                model.setEnhanceSubject(Double(step) * (index == 1 ? -6 : 6))
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(deliveries.dropFirst(first).contains { $0.longEdge == 900 },
+                          "Subject editing must publish during the drag on every photo")
+            model.endGesture()
+            try await workflowWait { model.image != nil && model.deliveredPhotoRevision == model.previewRevision }
+            XCTAssertNotEqual(deliveries.last?.fingerprint, neutral, "Enhance Subject must change the final preview")
+            let expected = try MediaIO.photoPreviewCGImage(url: URL(fileURLWithPath: recipe.sourcePath),
+                                                         recipe: XCTUnwrap(model.draft), maxPixelSize: 1800)
+            let actual = try XCTUnwrap(model.image?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            XCTAssertEqual(PhotoPreviewDelivery.pixels(actual), PhotoPreviewDelivery.pixels(expected))
+            XCTAssertNil(model.error)
+        }
+        // Reselecting the same photo leaves an explicit comparison intact.
+        model.showingOriginal = true; model.select(try XCTUnwrap(model.selectedID))
+        XCTAssertTrue(model.showingOriginal)
+        try model.saveProject(to: folder.appendingPathComponent("Preview.defractproject"))
+        model.newProject()
+        XCTAssertFalse(model.showingOriginal, "Original comparison must not leak into a new workspace")
+    }
+
     @MainActor func testSubjectFailureHasNoPhantomMask() async throws {
         let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:folder) }

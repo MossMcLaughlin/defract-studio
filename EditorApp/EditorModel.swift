@@ -135,6 +135,7 @@ final class EditorModel: ObservableObject {
         colorProbeTasks.forEach { $0.cancel() }; colorProbeTasks.removeAll()
         player?.pause(); player = nil; image = nil; draft = nil; items = []
         temporaryHand = false
+        showingOriginal = false
         selectedMaskID = nil; previewSourcePath = nil; sourceSize = .zero
         duration = 0; seconds = 0; gestureStart = nil; activeStroke = nil; cropEditing = false
         exportPreviewFrame = nil; exportSheetRequested = false; lastExportURL = nil
@@ -314,6 +315,7 @@ final class EditorModel: ObservableObject {
         let changedSource = selectedID != id
         let previousPlayer = changedSource ? player : nil
         if changedSource {
+            showingOriginal = false
             cancelSubject()
             temporaryHand = false
             maskTool = .hand
