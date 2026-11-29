@@ -44,7 +44,9 @@ struct PhotoCanvasInput: NSViewRepresentable {
                        onPan: @escaping (CGSize) -> Void, onScroll: @escaping (CGFloat, CGPoint) -> Void) {
             let key = contextKey(model, masks: masks)
             if key != context || (frozen != nil && self.projection != projection && !draggingHand) {
-                finish(); pending.removeAll(); space = false; model.temporaryHand = false
+                finish()
+                pending.removeAll()
+                releaseTemporaryHand()
             }
             if self.projection != projection && frozen == nil { pending.removeAll() }
             if !feedback.isEmpty && !model.strokeIsActive {
@@ -75,7 +77,13 @@ struct PhotoCanvasInput: NSViewRepresentable {
             finish()
             if let monitor { NSEvent.removeMonitor(monitor) }; monitor = nil
             if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }; resignObserver = nil
-            space = false; model?.temporaryHand = false; NSCursor.arrow.set()
+            releaseTemporaryHand()
+            NSCursor.arrow.set()
+        }
+        private func releaseTemporaryHand() {
+            // A representable can be removed during a SwiftUI graph update.
+            if space, let model, model.temporaryHand { model.temporaryHand = false }
+            space = false
         }
         override func updateTrackingAreas() {
             super.updateTrackingAreas()

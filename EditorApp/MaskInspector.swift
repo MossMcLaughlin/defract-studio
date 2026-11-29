@@ -28,7 +28,8 @@ struct MaskInspector: View {
                         Button(mask.name) { model.selectMask(mask.id) }
                             .buttonStyle(.plain)
                             .fontWeight(model.selectedMaskID == mask.id ? .bold : .regular)
-                            .foregroundStyle(model.selectedMaskID == mask.id ? EditorTheme.gold : EditorTheme.primaryText)
+                            .foregroundStyle(model.selectedMaskID == mask.id ? EditorTheme.focusBlue : EditorTheme.primaryText)
+                            .accessibilityAddTraits(model.selectedMaskID == mask.id ? .isSelected : [])
                         Spacer()
                         Toggle("Enabled", isOn: Binding(get: { mask.enabled }, set: { enabled in
                             model.change { recipe in
@@ -37,7 +38,8 @@ struct MaskInspector: View {
                         })).labelsHidden()
                     }
                     .padding(6)
-                    .background(model.selectedMaskID == mask.id ? EditorTheme.pacific.opacity(0.25) : .clear)
+                    .background(model.selectedMaskID == mask.id ? EditorTheme.pacific.opacity(0.25) : .clear,
+                                in: RoundedRectangle(cornerRadius: 6))
                 }
                 if let mask = model.selectedMask {
                     Divider().overlay(EditorTheme.divider)
@@ -61,7 +63,7 @@ struct MaskInspector: View {
                         Picker("Canvas tool", selection: $model.maskTool) {
                             Text(mask.kind == .brush || mask.kind == .subject ? "Brush" : "Handles").tag(EditorModel.MaskTool.edit)
                             Text("Hand").tag(EditorModel.MaskTool.hand)
-                        }.pickerStyle(.segmented)
+                        }.pickerStyle(.segmented).tint(EditorTheme.pacific)
                         Text("Hold Space to pan. Scroll to zoom.")
                             .font(EditorTheme.helper).foregroundStyle(EditorTheme.secondaryText)
                     }
@@ -91,8 +93,9 @@ struct MaskInspector: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 6)
-            .padding(.trailing, 28)
+            .padding(.trailing, 16)
         }
+        .clipped()
         .font(EditorTheme.control)
         .foregroundStyle(EditorTheme.primaryText)
         .tint(EditorTheme.gold)
@@ -105,12 +108,10 @@ struct MaskInspector: View {
                 Text("Add").tag(BrushOperation.add)
                 Text("Erase").tag(BrushOperation.erase)
             }.pickerStyle(.segmented)
-            Text("Size \(Int(model.brushSize * 100))%")
-            Slider(value: $model.brushSize, in: 0.01...0.3)
-                .modifier(GoldSliderTrack(value: model.brushSize, range: 0.01...0.3))
-            Text("Feather \(Int(model.brushFeather * 100))%")
-            Slider(value: $model.brushFeather, in: 0...1)
-                .modifier(GoldSliderTrack(value: model.brushFeather, range: 0...1))
+            InspectorSliderRow(title: "Size", value: "\(Int(model.brushSize * 100))%",
+                               selection: $model.brushSize, range: 0.01...0.3, onEditingChanged: { _ in })
+            InspectorSliderRow(title: "Feather", value: "\(Int(model.brushFeather * 100))%",
+                               selection: $model.brushFeather, range: 0...1, onEditingChanged: { _ in })
             Text("Paint directly on the photo. Each stroke can be undone.").font(EditorTheme.helper).foregroundStyle(EditorTheme.secondaryText)
         }
     }
@@ -122,12 +123,11 @@ struct MaskInspector: View {
             geometrySlider("Center Y", \.center.y)
             geometrySlider("Width", \.radiusX)
             geometrySlider("Height", \.radiusY)
-            Text("Rotation \(Int(radialRotationValue.rounded()))°").font(.caption)
-            Slider(value: Binding(get: { radialRotationValue }, set: { value in
-                model.updateMask { $0.rotationDegrees = value }
-            }), in: -90...90, onEditingChanged: { editing in editing ? model.beginGesture() : model.endGesture() })
-                .modifier(GoldSliderTrack(value: radialRotationValue, range: -90...90))
-                .accessibilityLabel("Radial rotation")
+            InspectorSliderRow(title: "Rotation", value: "\(Int(radialRotationValue.rounded()))°",
+                selection: Binding(get: { radialRotationValue }, set: { value in
+                    model.updateMask { $0.rotationDegrees = value }
+                }), range: -90...90, onEditingChanged: { editing in editing ? model.beginGesture() : model.endGesture() },
+                accessibilityLabel: "Radial rotation")
             geometrySlider("Feather", \.feather)
             Text("Softens the mask edge.").font(EditorTheme.helper).foregroundStyle(EditorTheme.secondaryText)
         }
@@ -150,14 +150,10 @@ struct MaskInspector: View {
     }
 
     private func geometrySlider(_ title: String, _ key: WritableKeyPath<EditMask, Double>) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(title) \(Int((model.selectedMask?[keyPath: key] ?? 0) * 100))").font(.caption)
-            Slider(value: Binding(get: { model.selectedMask?[keyPath: key] ?? 0.5 }, set: { value in
+        InspectorSliderRow(title: title, value: "\(Int((model.selectedMask?[keyPath: key] ?? 0) * 100))",
+            selection: Binding(get: { model.selectedMask?[keyPath: key] ?? 0.5 }, set: { value in
                 model.updateMask { $0[keyPath: key] = value }
-            }), in: 0...1, onEditingChanged: { editing in editing ? model.beginGesture() : model.endGesture() })
-                .modifier(GoldSliderTrack(value: model.selectedMask?[keyPath: key] ?? 0.5, range: 0...1))
-                .accessibilityLabel(title)
-        }
+            }), range: 0...1, onEditingChanged: { editing in editing ? model.beginGesture() : model.endGesture() })
     }
 
     private func localSlider(_ parameter: Parameter, mixer: Bool = false) -> some View {

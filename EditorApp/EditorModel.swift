@@ -335,7 +335,13 @@ final class EditorModel: ObservableObject {
         if changedSource { image = nil; player = nil }
     }
 
-    func toggleCropEditing() { cropEditing.toggle(); refresh() }
+    func toggleCropEditing() {
+        guard draft != nil else { return }
+        finishGesture()
+        if temporaryHand { temporaryHand = false }
+        cropEditing.toggle()
+        refresh()
+    }
 
     func beginGesture() {
         if gestureStart == nil { gestureStart = draft; previewGesture += 1 }

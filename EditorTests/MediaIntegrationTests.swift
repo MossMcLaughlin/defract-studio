@@ -8,6 +8,87 @@ import Combine
 import EditorCore
 
 final class MediaIntegrationTests: XCTestCase {
+    func testFreeCropDragAnchorsOppositeEdgesAtZoom() {
+        let source = CGSize(width: 1200, height: 800)
+        let bounds = CGRect(origin: .zero, size: source)
+        let initial = Geometry()
+        let corner = CGPoint(x: 0, y: 0)
+        let fit = CropDrag(geometry: initial, sourceSize: source, scale: 0.5, handle: corner)
+        let zoom = CropDrag(geometry: initial, sourceSize: source, scale: 1, handle: corner)
+        let cropped = fit.geometry(after: CGSize(width: 150, height: 100))
+        XCTAssertEqual(cropped, zoom.geometry(after: CGSize(width: 300, height: 200)))
+        XCTAssertEqual(cropped.aspect, .free)
+        XCTAssertEqual(cropped.cropRect(in: bounds), CGRect(x: 300, y: 0, width: 900, height: 600))
+        XCTAssertEqual(fit.geometry(after: .zero), initial)
+        XCTAssertEqual(fit.geometry(after: CGSize(width: -100, height: -100)), initial)
+
+        let edge = CropDrag(geometry: cropped, sourceSize: source, scale: 1, handle: CGPoint(x: 1, y: 0.5))
+        let narrowed = edge.geometry(after: CGSize(width: -200, height: 70))
+        XCTAssertEqual(narrowed.cropRect(in: bounds), CGRect(x: 300, y: 0, width: 700, height: 600))
+        let move = CropDrag(geometry: narrowed, sourceSize: source, scale: 1, handle: nil)
+        XCTAssertEqual(move.geometry(after: CGSize(width: -500, height: -500)).cropRect(in: bounds),
+                       CGRect(x: 0, y: 200, width: 700, height: 600))
+    }
+
+    func testFixedAspectCropDragKeepsRecipeRotationAndAnchor() {
+        for source in [CGSize(width: 1200, height: 800), CGSize(width: 800, height: 1200)] {
+            let bounds = CGRect(origin: .zero, size: source)
+            var geometry = Geometry()
+            geometry.aspect = .fourFive
+            geometry.rotateQuarterTurns = 1
+            geometry.straightenDegrees = 8
+            let original = geometry.cropRect(in: bounds)
+            let drag = CropDrag(geometry: geometry, sourceSize: source, scale: 0.5, handle: CGPoint(x: 1, y: 1))
+            let shrunk = drag.geometry(after: CGSize(width: -90, height: -70))
+            let crop = shrunk.cropRect(in: bounds)
+            XCTAssertLessThan(crop.width, original.width)
+            XCTAssertEqual(crop.width / crop.height, 0.8, accuracy: 0.0001)
+            XCTAssertEqual(crop.minX, original.minX, accuracy: 0.0001)
+            XCTAssertEqual(crop.maxY, original.maxY, accuracy: 0.0001)
+            XCTAssertTrue(bounds.insetBy(dx: -0.001, dy: -0.001).contains(crop))
+            XCTAssertEqual(shrunk.rotateQuarterTurns, geometry.rotateQuarterTurns)
+            XCTAssertEqual(shrunk.straightenDegrees, geometry.straightenDegrees)
+        }
+    }
+
+    @MainActor func testCropEntryAndDragKeepOneUndoAndReopenGeometry() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let recipe = try await previewRecipe("photos/P7310233.JPG")
+        let model = EditorModel(store: ProjectStore(directory: folder))
+        model.items = [EditHistory(recipe)]
+        model.select(recipe.id)
+        model.temporaryHand = true
+        model.toggleCropEditing()
+        XCTAssertFalse(model.temporaryHand)
+        model.toggleCropEditing()
+        XCTAssertFalse(model.canUndo)
+        XCTAssertEqual(model.draft?.geometry, recipe.geometry)
+
+        model.toggleCropEditing()
+        let drag = CropDrag(geometry: recipe.geometry, sourceSize: CGSize(width: 1536, height: 2048),
+                            scale: 0.5, handle: CGPoint(x: 1, y: 1))
+        model.beginGesture()
+        model.change { $0.geometry = drag.geometry(after: CGSize(width: -50, height: -80)) }
+        let final = drag.geometry(after: CGSize(width: -100, height: -150))
+        model.change { $0.geometry = final }
+        model.endGesture()
+        model.toggleCropEditing()
+        XCTAssertEqual(model.draft?.geometry, final)
+        XCTAssertEqual(model.draft?.color, recipe.color)
+        model.undo()
+        XCTAssertEqual(model.draft?.geometry, recipe.geometry)
+        XCTAssertFalse(model.canUndo)
+        model.redo()
+        XCTAssertEqual(model.draft?.geometry, final)
+
+        let url = folder.appendingPathComponent("Crop.defractproject")
+        try model.saveProject(to: url)
+        model.openProject(url)
+        XCTAssertEqual(model.draft?.geometry, final)
+        XCTAssertFalse(model.cropEditing)
+    }
+
     @MainActor func testLateBrushEventsCannotChangeAnotherSource() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -100,7 +181,12 @@ final class MediaIntegrationTests: XCTestCase {
         let stopped=model.selectedMask
         input.continuePointer(to:CGPoint(x:400,y:300),ending:true)
         XCTAssertEqual(model.selectedMask,stopped,"Resize must finish using the original coordinate mapping")
+        var publications = 0
+        let observation = model.objectWillChange.sink { publications += 1 }
         input.detach()
+        withExtendedLifetime(observation) {
+            XCTAssertEqual(publications, 0, "An idle SwiftUI teardown must not publish model changes")
+        }
     }
 
     @MainActor func testEasySubjectLifecycleAndStaleSegmentation() async throws {

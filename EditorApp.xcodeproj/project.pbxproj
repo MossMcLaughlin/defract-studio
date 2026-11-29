@@ -45,7 +45,7 @@
   A00000000000000000000051 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EditorTests.xctest; sourceTree = BUILT_PRODUCTS_DIR;};
   A00000000000000000000052 = {isa = PBXGroup; children = (A00000000000000000000057, A00000000000000000000063); path = EditorTests; sourceTree = "<group>";};
   A00000000000000000000053 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000058, A00000000000000000000059); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug;};
-  A00000000000000000000054 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000114, A00000000000000000000060, A00000000000000000000064, A00000000000000000000065, A00000000000000000000106, A00000000000000000000078, A00000000000000000000083, A00000000000000000000092); runOnlyForDeploymentPostprocessing = 0;};
+  A00000000000000000000054 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000114, A00000000000000000000060, A00000000000000000000064, A00000000000000000000065, A00000000000000000000106, A00000000000000000000078, A00000000000000000000083, A00000000000000000000092, A00000000000000000000115); runOnlyForDeploymentPostprocessing = 0;};
   A00000000000000000000055 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000061); runOnlyForDeploymentPostprocessing = 0;};
   A00000000000000000000056 = {isa = PBXTargetDependency; target = A00000000000000000000020; targetProxy = A00000000000000000000062;};
   A00000000000000000000057 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreTests.swift; sourceTree = "<group>";};
@@ -77,6 +77,7 @@
   A00000000000000000000083 = {isa = PBXBuildFile; fileRef = A00000000000000000000081;};
   A00000000000000000000084 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CropOverlay.swift; sourceTree = "<group>";};
   A00000000000000000000085 = {isa = PBXBuildFile; fileRef = A00000000000000000000084;};
+  A00000000000000000000115 = {isa = PBXBuildFile; fileRef = A00000000000000000000084;};
   A00000000000000000000086 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GradientOverlay.swift; sourceTree = "<group>";};
   A00000000000000000000087 = {isa = PBXBuildFile; fileRef = A00000000000000000000086;};
   A00000000000000000000088 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutputFrame.swift; sourceTree = "<group>";};
