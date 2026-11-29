@@ -4,10 +4,10 @@ Defract Studio is a build-from-source preview for Apple Silicon. The native edit
 
 ## Release preparation · 2026-11-29
 
-- Separated the public quick start, technical contracts, local fixture instructions, and current release priorities. Retired the early concept mockup and superseded milestone narratives from the working tree. Their original records are in the development Git history through `1d673ff`.
+- Separated the public quick start, technical contracts, local fixture instructions, and current release priorities. Retired the early concept mockup and superseded milestone narratives from the working tree. Their original records are in the commits preceding release preparation.
 - Uses the Defract Studio display name while retaining the Xcode scheme, app bundle ID, and existing storage. Removed unused pan state and nonfunctional Swift warnings. Rendering, media processing, and project formats are unchanged.
 - Release build and **106/106 maintained tests passed**, with zero failures or skips (53 Core, 53 Media, 116.2 test seconds). The fixture-free Release selection passed **55/55**. Both ran on Apple M1 with macOS 26.5.2 and Xcode 26.6. A separate Release editor opened to an empty workspace under the new display name. No loaded-media GUI flows were exercised in this pass.
-- Source audit checks for private project files, test media, output artifacts, common credential patterns, and broken local documentation links. The separate source archive contains no Git object history. Earlier development refs contain media and author metadata, so use the source-only snapshot as the starting tree for a new public repository.
+- Source audit checks for private project files, test media, output artifacts, common credential patterns, and broken local documentation links. The existing repository's release history was filtered with owner approval to exclude `test_media/`. Verification compared all 37 prior commits for matching parent structure, metadata, messages and non-fixture tree entries. All nine former fixture blobs were absent from reachable history in a clean clone. A local ignored backup preserves the pre-cleanup history.
 
 ## Verified behavior carried into this release
 
@@ -27,7 +27,7 @@ A Maximum Quality export with Original aspect keeps native cropped dimensions up
 
 | Priority | Scope |
 | --- | --- |
-| **Before making the source public** | Review the prepared Apache-licensed source snapshot for asset and contribution clearance. Publish it independently of the development Git history. Use the resulting public repository URL on the résumé. |
+| **Before making the source public** | Review the Apache-licensed source and remaining historical assets for redistribution clearance. Use the existing repository URL on the résumé after making it public. |
 | **Portfolio presentation** | Add a real editor screenshot and a small before/after pair from a cleared photo. Show the Easy inspector and use a representative adjustment amount. Keep the demo media separate from regression fixtures. |
 | **Release QA** | Run the [interactive smoke checklist](MEDIA_AND_TESTS.md#review-a-release-candidate) on macOS 15 and the current development OS when available. Prior automation verified pointer state directly; sustained GUI slider/brush dragging, Space/cursor routing, and pointer-to-screen latency still need a hands-on check. Check wider input codec/device combinations and memory behavior in a longer session. |
 | **Later, if distributing a binary** | Establish Developer ID signing, notarization and clean-Mac installation checks. If sandboxing is chosen, implement and test persistent source-file access. |

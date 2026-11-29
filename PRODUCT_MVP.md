@@ -52,4 +52,4 @@ No multi-clip video assembly, audio editing, automatic bulk rendering, large ass
 
 Small source tree, usable app window, no hidden data loss, no broken exports, meaningful visible effect from every offered control, and deterministic restores. Document non-goals honestly.
 
-The supplied fixture files are local development data. Exclude large `test_media/` and generated exports from future Git commits; do not remove local fixtures or rewrite existing history. The application itself remains offline, with no telemetry, account, or upload path. Signing, notarization, App Store distribution, and an iPhone app are separate future work.
+The supplied fixture files are local development data. Exclude `test_media/` and generated exports from future Git commits. Keep the local fixtures intact. The application itself remains offline, with no telemetry, account, or upload path. Signing, notarization, App Store distribution, and an iPhone app are separate future work.
