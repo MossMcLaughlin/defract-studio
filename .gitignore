@@ -1,5 +1,7 @@
 test_media/
 test_outputs/
+*.defractproject
+*.xcresult
 .build/
 DerivedData/
 *.xcuserstate

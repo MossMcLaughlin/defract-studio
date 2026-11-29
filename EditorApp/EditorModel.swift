@@ -224,7 +224,7 @@ final class EditorModel: ObservableObject {
     }
 
     func deleteProject() {
-        guard let url = projectURL, !busy else { return }
+        guard projectURL != nil, !busy else { return }
         let alert = NSAlert(); alert.messageText = "Delete “\(projectName)”?"
         alert.informativeText = "The saved project and its edits will be moved to Trash. Original photos, videos, and exported files will not be deleted." + (projectDirty ? " Unsaved project changes will also be discarded." : "")
         alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Move Project to Trash")

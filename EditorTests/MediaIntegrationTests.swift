@@ -141,7 +141,7 @@ final class MediaIntegrationTests: XCTestCase {
         model.undo(); XCTAssertEqual(model.easySubject?.subjectEnhancement,50)
         model.redo(); XCTAssertEqual(model.easySubject?.subjectEnhancement,-50)
         let project=folder.appendingPathComponent("Subject.defractproject")
-        try model.saveProject(to:project); try model.openProject(project)
+        try model.saveProject(to:project); model.openProject(project)
         XCTAssertEqual(model.easySubject?.adjustment,delta); XCTAssertEqual(model.easySubject?.subjectEnhancement,-50)
         model.setEnhanceSubject(0); XCTAssertEqual(model.easySubject?.id,subjectID)
         model.deleteSelectedMask(); XCTAssertNil(model.easySubject)

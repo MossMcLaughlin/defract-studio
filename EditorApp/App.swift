@@ -37,7 +37,6 @@ struct EditorView: View {
     @State private var selectedBand = 0
     @State private var zoom = 1.0
     @State private var pan = CGSize.zero
-    @State private var panAtDragStart: CGSize?
     @State private var confirmReset = false
     @State private var showingEasyHelp = false
 
@@ -74,7 +73,7 @@ struct EditorView: View {
         }
         .onAppear { model.maskPanelActive = inspectorTab == "Masks"; model.refresh() }
         .onChange(of: model.workspaceRevision) { _, _ in
-            zoom = 1; pan = .zero; panAtDragStart = nil
+            resetZoom()
         }
         .sheet(isPresented: $model.exportSheetRequested) { ExportSheet(model: model) }
         .background(WindowCloseObserver(model: model).frame(width: 0, height: 0))
@@ -318,7 +317,7 @@ struct EditorView: View {
         .background(EditorTheme.panel)
     }
 
-    private func resetZoom() { zoom = 1; pan = .zero; panAtDragStart = nil }
+    private func resetZoom() { zoom = 1; pan = .zero }
 
     private func constrainedPan(_ proposed: CGSize, viewSize: CGSize, imageSize: NSSize) -> CGSize {
         let fit = min(viewSize.width / max(1, imageSize.width), viewSize.height / max(1, imageSize.height))

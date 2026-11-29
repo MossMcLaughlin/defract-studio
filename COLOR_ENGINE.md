@@ -93,11 +93,11 @@ White balance should be chromatically sensible, ideally using known Core Image t
 
 Precise photographic look is **provisional** and should be tested against supplied media. Use concise implementation notes to document exact constants, order and GPU/render performance. Preview/export use identical algorithm version and effective values (only render resolution and output conversion differ). Avoid double-applying Easy corrections as an invisible overlay.
 
-## Underwater Easy — precisely defined initial input space
+## Underwater Easy control ranges
 
-Initial sliders, saved as integers:
+Persisted slider values retain full precision:
 
-1. **Water Color**: `−100 ... +100`, neutral `0`. **Asymmetric**: negative = soften excess blue/cyan intensity while retaining blue (never deliberately add green); positive = selective green→aqua and aqua→blue shaping, restrained green desaturation and blue emphasis. UI labels at endpoints and a centered neutral tick. This is *not* Blue↔Green symmetric white balance.
+1. **Water Color**: `−100 ... +100`, neutral `0`. **Asymmetric**: negative = soften excess blue/cyan intensity while retaining blue (never deliberately add green); positive = selective green→aqua and aqua→blue shaping, restrained green desaturation and blue emphasis. The slider fills outward from the center.
 2. **Color Recovery**: `0 ... 100`, neutral `0`, signal-aware red/orange/yellow + white balance/vibrance recovery; preserve sand/skin where possible; don't amplify clipped/noisy red data excessively.
 3. **Light**: `−100 ... +100`, neutral `0`, negative for darker, more subject-focused background; positive to brighten dark exposure while lifting shadows and protecting highlights.
 4. **Visibility**: `0 ... 100`, neutral `0`; contrast/black-level adjustment plus source-aware Clarity and restrained Dehaze. Its coefficients are defined above.

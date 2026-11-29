@@ -68,7 +68,7 @@ final class CoreTests: XCTestCase {
         let context=CIContext()
         let matte=CIImage(color:.white).cropped(to:CGRect(x:0,y:0,width:32,height:32))
             .composited(over:CIImage(color:.black).cropped(to:source.extent))
-        mask.mattePNG=try context.pngRepresentation(of:matte,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
+        mask.mattePNG=context.pngRepresentation(of:matte,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
         var recipe=EditRecipe(sourcePath:"/test.jpg",kind:.photo)
         let neutral=floatPixels(RenderPlan(recipe:recipe).grade(source))
         recipe.masks=[mask]
@@ -93,7 +93,7 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(mask.invertedCopy().effectiveAdjustment.isNeutral)
         XCTAssertEqual(try JSONDecoder().decode(EditMask.self,from:JSONEncoder().encode(mask)),mask)
         let black=CIImage(color:.black).cropped(to:source.extent)
-        mask.mattePNG=try context.pngRepresentation(of:black,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
+        mask.mattePNG=context.pngRepresentation(of:black,format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!)
         let empty=floatPixels(MaskRenderer.alphaImage(for:mask,extent:source.extent))
         XCTAssertTrue(stride(from:0,to:empty.count,by:4).allSatisfy { empty[$0] == 0 },"Matte reuse must follow content, never a stale mask ID")
     }

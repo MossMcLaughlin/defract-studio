@@ -96,7 +96,7 @@ struct PhotoCanvasInput: NSViewRepresentable {
             else { NSCursor.arrow.set() }
         }
         private func handle(_ event: NSEvent) -> NSEvent? {
-            guard event.window === window, let model, let projection, !model.cropEditing else { return event }
+            guard event.window === window, let model, projection != nil, !model.cropEditing else { return event }
             let isKey = event.type == .keyDown || event.type == .keyUp
             let point = convert(isKey ? (window?.mouseLocationOutsideOfEventStream ?? event.locationInWindow) : event.locationInWindow, from: nil)
             let inside = bounds.contains(point)

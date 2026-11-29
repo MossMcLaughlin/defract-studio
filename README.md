@@ -1,36 +1,49 @@
 # Defract Studio
 
-A local, native macOS editor for photos and single video clips. Edits are saved as metadata; imported originals stay untouched. Export creates a separate JPEG, PNG, or MP4. The Xcode target and app binary are still named `EditorApp`.
+**A native macOS color editor for underwater photos and single video clips.** Make quick, scene-aware corrections, fine-tune the same grade with manual controls, and export at source resolution. Editing runs locally and leaves original files untouched.
 
-## Build and run
+## What you can do
 
-Requires an Apple Silicon Mac with macOS 15 or later, Xcode with the macOS SDK, and Xcode's Metal Toolchain component. Open `EditorApp.xcodeproj`, select the **EditorApp** scheme and **My Mac**, then Run. `EditorApp/App.swift` is the app entry point. No external packages, account, network service, or paid developer team is needed for local Debug builds.
+| Workflow | Capabilities |
+| --- | --- |
+| Correct underwater color | Adjust Water Color, Color Recovery, Light, and Visibility. Source analysis adapts the controls to the photo or selected video trim. |
+| Fine-tune a grade | Adjust tone, white balance, saturation, vibrance, an eight-band HSL mixer, Clarity, Dehaze, and Detail. Advanced refinements remain in place when you move an Easy slider. |
+| Edit specific areas | Paint a photo mask or use Vision-powered **Select Subject (Beta)** and refine it with a brush. Both photos and videos support static linear and radial masks. |
+| Save and deliver | Crop, rotate, compare before/after, undo changes, trim a single clip, and save a `.defractproject`. Export sRGB JPEG/PNG or SDR Rec.709 MP4 with audio when present. |
 
-For a command-line build and automated tests:
+## Build and try it
+
+Use an Apple Silicon Mac running macOS 15 or later, with Xcode, its macOS SDK, and the **Metal Toolchain** component installed. Open `EditorApp.xcodeproj`, select **EditorApp** and **My Mac**, then Run. The scheme and binary are named `EditorApp`. No third-party packages or service credentials are required. This is a build-from-source preview.
+
+1. **Import** a JPEG, PNG, HEIC, MOV, or MP4 using a codec your Mac supports.
+2. In **Global → Easy**, move Water Color and Color Recovery. Open **Advanced** to see and refine the effective values. For a photo, try **Select Subject (Beta)**, then move Enhance Subject toward Depth or Lift.
+3. **File → Save Project** saves edits and source links. Keep the original files available to reopen the project. **Export…** writes a separate image or video. Choose **Maximum Quality + Original** to keep native cropped dimensions within the output limit.
+
+Support is centered on SDR. Main10 output was verified for a supported 10-bit SDR HEVC source. H.264 is the compatibility option. The app edits one video clip at a time, and photo subject selection depends on the scene. See [scope and current verification](VERIFICATION_REPORT.md) for remaining checks.
+
+## How it works
+
+- [`EditorApp/`](EditorApp/) handles the SwiftUI editor, AppKit canvas input, Vision selection, and ImageIO/AVFoundation media I/O.
+- [`EditorCore/`](EditorCore/) keeps a versioned, nondestructive edit recipe and a shared Core Image and Metal renderer. Easy controls compute a base grade. Manual adjustments are stored as deltas. Preview and export use the same grade, with separate preview resolution limits.
+- [`EditorTests/`](EditorTests/) covers color math, masks, project persistence, and media I/O. A fixture-free subset runs from a fresh checkout.
+
+Run the public Release tests without downloading sample media.
 
 ```sh
-xcodebuild -project EditorApp.xcodeproj -scheme EditorApp -configuration Debug -destination 'platform=macOS' -derivedDataPath /private/tmp/defract-derived CODE_SIGNING_ALLOWED=NO build
-xcodebuild -project EditorApp.xcodeproj -scheme EditorApp -configuration Debug -destination 'platform=macOS' -derivedDataPath /private/tmp/defract-derived CODE_SIGNING_ALLOWED=NO test
+xcodebuild -project EditorApp.xcodeproj -scheme EditorApp -configuration Release \
+  -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO \
+  -derivedDataPath /tmp/defract-derived CODE_SIGNING_ALLOWED=NO \
+  -only-testing:EditorTests/CoreTests \
+  -only-testing:EditorTests/MediaIntegrationTests/testTaggedAndUnknownSourceEvidence \
+  -only-testing:EditorTests/MediaIntegrationTests/testV6PhotoSRGBConversionAndEncodedDither test
 ```
 
-## Edit a file
+[Development notes](DEV_NOTES.md) · [Color engine](COLOR_ENGINE.md) · [Fixtures and testing](MEDIA_AND_TESTS.md) · [Project status](VERIFICATION_REPORT.md)
 
-1. Click **Import** and choose JPEG, PNG, HEIC, MP4, or MOV files. Select a file in the left sidebar. Missing files can be relinked from the notice.
-2. Use **Global → Easy** for Water Color, Color Recovery, Light, and Visibility. **Advanced** offers exposure, tone, white balance, saturation, vibrance, eight color-band Hue/Saturation/Luminance controls, Clarity, Dehaze, Detail noise protection, and output Sharpening for new edits. Manual Advanced refinements remain in place when Easy sliders move. Photos also offer **Select Subject (Beta)** and a signed **Enhance Subject** control: Depth darkens/sculpts the subject, Lift brightens it; zero is neutral. Refine or delete its ordinary mask in Masks. Dehaze uses a conservative whole-scene water estimate; masks offer local Clarity but not local Dehaze.
-3. Use **Crop & Rotate** for aspect, position, quarter turns, and straighten. Photos can use **Masks → Select Subject** when Vision finds a foreground subject, or **Brush** for manual selection. Choose Brush or Hand in Masks; hold Space for temporary pan and scroll to zoom. Brush Add/Erase, feather, inversion, linear and radial masks, and separate local color adjustments are available. Videos support static linear and radial masks only.
-4. On videos, set the In and Out values below the preview. Use Play/Pause to review. **Before/After** shows the source color without changing the saved recipe. Undo is ⌘Z; Redo is ⇧⌘Z.
-5. Click **Export…** (⌘E). Choose Instagram, General, or Maximum Quality; choose a frame, Fit or Fill, dimensions, format/codec, name, and output folder. The preview updates to the chosen frame. **Fit** pads the image; **Fill** crops it. Export asks before replacing an existing file and writes a temporary file first. Cancel is available while exporting; **Show in Finder** appears on success.
+## Contributing
 
-Use **File > New Project** (⌘N) for an empty workspace, **Open Project…** (⌘O) for a saved `.defractproject`, **Save Project** (⌘S) or **Save Project As…** (⇧⌘S) to choose a location, and **Delete Project…** to move the active saved project to Trash after confirmation. A project references original media and contains its edits; it does not copy media. Switching or closing with unsaved project changes offers Save, Discard, or Cancel. An older implicitly restored session is recoverable as an unsaved project until saved or deliberately discarded. Missing sources are hidden from the sidebar and listed once on opening; their saved edits remain in the project. Legacy per-file histories are stored in `~/Library/Application Support/PhotoVideoEditor/Projects/` until migrated. Photo exports default to `~/Pictures/PhotoVideoEditor/Exports/` and video exports to `~/Movies/PhotoVideoEditor/Exports/`; the chosen folder is remembered by media type.
+For bugs, include your macOS version, Mac model, reproduction steps, and the expected result. For media-specific bugs, include relevant format, codec, orientation, and export preset, with personal paths and metadata removed. See the [project priorities](VERIFICATION_REPORT.md#remaining-checks-and-priorities) and [agent instructions](AGENTS.md) for scope and verification.
 
-## Scope and limits
+## License
 
-The editor processes SDR media into 8-bit sRGB photos or Rec.709 MP4. The supplied `GX011247.MP4` is 10-bit HEVC Main 10 **SDR**; a new-edit Maximum Quality HEVC export from this source was verified as decoded 10-bit SDR on the development Mac. H.264 remains the compatibility choice. HDR and RAW-specific workflows, multi-clip editing, video subject tracking, and batch export are outside this MVP. Automatic subject selection depends on Apple's Vision result; manual brush selection is always available for photos.
-
-Maximum Quality with **Original** aspect preserves native cropped dimensions (up to the 16000-pixel output limit). Explicit aspect presets choose their listed dimensions; General/Instagram intentionally resize. Photos remain 8-bit sRGB. File size also depends on compression, scene detail and video duration.
-
-See `VERIFICATION_REPORT.md` for current masking/subject/export verification, ENGINE 01–06 results and remaining owner checks; `DEV_NOTES.md` for the actual architecture; `PRODUCT_MVP.md`, `UX_SPEC.md`, and `COLOR_ENGINE.md` for approved behavior; and `MEDIA_AND_TESTS.md` for local fixtures. Technical verification does not replace owner visual signoff or macOS distribution testing. `reference/STYLE_GUIDE_v0.1.md` and `reference/UI_REFERENCE.png` are the visual references.
-
-## Implementation handoffs
-
-Place the next approved task and any temporary screenshots or reference assets in `.handoff/current/` (create it if absent). The folder is ignored by Git. Codex reads that task and only the relevant current documents, implements and verifies it, then updates the affected canonical documents and `VERIFICATION_REPORT.md`. Once verified and captured in tracked documentation, temporary handoff material can be cleared. Older specifications and completed gate plans remain available in Git history.
+The source code is available under the [Apache License 2.0](LICENSE). Development media is separate from this source release.

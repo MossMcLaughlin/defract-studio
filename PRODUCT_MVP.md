@@ -18,7 +18,7 @@ Create a simple editor with selected Lightroom-like color controls for real-worl
 
 **Advanced global adjustments:** Exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, saturation, vibrance, and an eight-band HSL mixer with hue/saturation/luminance controls. No requirement to exactly match Lightroom's proprietary algorithms.
 
-**Easy underwater adjustments:** Water Color, Color Recovery, Light, Visibility. Fixed, conservative mappings to the same Advanced parameters, as specified in `COLOR_ENGINE.md`. An ordinary-photo Easy mode is optional; Advanced remains available for all images and video.
+**Easy underwater adjustments:** Water Color, Color Recovery, Light, Visibility. Source-aware mappings to the same Advanced parameters, as specified in `COLOR_ENGINE.md`. An ordinary-photo Easy mode is optional; Advanced remains available for all images and video.
 
 **Photo masks:** Easy offers photo-only Select Subject (Beta) with a neutral-at-zero signed Depth/Lift enhancement, using one ordinary persistent subject mask and additive manual local deltas. Automatic foreground instance detection if Vision returns reasonable subjects, plus independent manual brush Add/Erase, brush size/feather, selection invert, radial and linear gradient masks; mask-local adjustment inspector uses the same Advanced parameter definitions. Multiple independent masks permitted. If ML fails, manual mask still usable. Persist each mask and brush corrections.
 
@@ -28,7 +28,7 @@ An existing mask can also be duplicated as an independent inverse with neutral l
 
 **Geometry:** Crop/straighten/rotate, source/original aspect ratio and presets 1:1, 4:5, 9:16, 16:9, custom orientation/position; fit/fill behavior in output. Video has simple start/end trim and playback/scrubbing, no multi-track timeline.
 
-**Save/export:** Original file immutable; app-managed edit session metadata with saved effective state/history and source links; explicit export JPEG/PNG or MP4 (H.264/HEVC as available), Rec.709/sRGB SDR initially, audio preserved, export one at a time, progress, cancellation and recoverable failures; presets Instagram / General / Maximum Quality plus output folder choice.
+**Save/export:** Original file immutable; explicit `.defractproject` documents with current recipes and source links, plus in-session undo/redo; explicit export JPEG/PNG or MP4 (H.264/HEVC as available), Rec.709/sRGB SDR initially, audio preserved, export one at a time, progress, cancellation and recoverable failures; presets Instagram / General / Maximum Quality plus output folder choice.
 
 ## Explicit exclusions
 
@@ -39,7 +39,7 @@ No multi-clip video assembly, audio editing, automatic bulk rendering, large ass
 1. Import underwater JPEG; move Water Color and Recovery; open Advanced and see exact effective values; change cyan hue manually; return to Easy and move a slider; delta preserved; save metadata; reopen; export cropped 4:5 JPEG.
 2. Select turtle in photo via automatic foreground detection; correct selection with feathered add/erase brush; adjust subject and inverted background independently; close/reopen and see same mask and grade; export same appearance.
 3. Import high-resolution rotated GoPro portrait HEVC; preview grade in playback; apply vertical 9:16 crop; static gradient for brighter water; trim 1–2 seconds; export valid upright MP4 with matching audio and colors.
-4. Import several shots; navigate thumbnails; edited state is retained automatically without rendering all files; export only explicitly chosen item.
+4. Import several shots; navigate thumbnails; in-memory edits are retained without rendering all files, and Save Project writes them to disk; export only explicitly chosen item.
 5. Open ordinary landscape/portrait JPEG; use Advanced corrections and selectable horizontal/vertical crops; export to chosen directory with no silent overwrite.
 
 ## Release classification

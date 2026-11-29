@@ -4,7 +4,7 @@ Defract Studio is a local-first native macOS photo and single-clip video editor.
 
 ## Start each implementation task
 
-1. Check Git status and read `.handoff/current/` for the current task and any temporary reference assets. If that directory is empty, use the user's direct request.
+1. Check Git status and read `.handoff/current/` for the current task and any temporary reference assets. Keep one active task there. If it is empty, use the user's direct request. The priorities in `VERIFICATION_REPORT.md` are planning context and need a new approved scope before implementation.
 2. Read only the relevant current documentation: `README.md` for setup and navigation, `PRODUCT_MVP.md` for scope, `UX_SPEC.md` and `reference/STYLE_GUIDE_v0.1.md` for approved interaction and visual direction, `COLOR_ENGINE.md` for color behavior, `DEV_NOTES.md` for the actual implementation, `MEDIA_AND_TESTS.md` for fixtures, and `VERIFICATION_REPORT.md` for current status. Consult Git history for older decisions when needed; do not repeatedly process retired specifications.
 3. Resolve routine engineering choices independently. Clarify only a genuine product ambiguity, blocker, or risky operation. Preserve unrelated work and local media. Keep reads, tool output, and documentation focused to avoid repeatedly spending time on historical material.
 
@@ -22,4 +22,6 @@ Defract Studio is a local-first native macOS photo and single-clip video editor.
 
 Build and run focused/full Xcode tests after meaningful changes. Use real supplied fixtures and actual app interaction where the task requires UX verification; distinguish tested results from assumptions. Keep the repo buildable at checkpoints and commit only task-related, verified changes when appropriate.
 
-After success, update affected canonical documentation and the current status in `VERIFICATION_REPORT.md`. Keep reports concise instead of accumulating per-task duplicates. Temporary handoff files may be cleared **only after** their lasting decisions are incorporated into canonical documents and verification succeeds; otherwise leave them for continuation. `.handoff/` is ignored by Git, so any decision needed by future contributors must also be written in tracked documentation. Report unresolved issues precisely.
+After success, update affected canonical documentation and the current status in `VERIFICATION_REPORT.md`. Keep `VERIFICATION_REPORT.md` as the current status and next-priority list. Record stable contracts in their canonical document and use Git for superseded milestone details. Keep local diagnostics outside the source tree. Temporary handoff files may be cleared **only after** their lasting decisions are incorporated into canonical documents and verification succeeds; otherwise leave them for continuation. `.handoff/` is ignored by Git, so any decision needed by future contributors must also be written in tracked documentation. Report unresolved issues precisely.
+
+For public release preparation, verify a source-only snapshot from a fresh directory using the fixture-free README command. Keep the local development history and fixtures intact. Existing historical refs include media; use a separate source-only publication history. Owner approval is required before publishing or changing remote visibility.
